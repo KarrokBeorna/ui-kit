@@ -1,22 +1,15 @@
-// Modal.tsx - UI Kit
 // Modal.tsx — модальное окно с сеткой полей, focus-trap и fullscreen на мобильном.
 //
-// Поля поддерживают ACL: поле с acl регистрируется в реестре ресурсов само;
-// без права view — не рендерится, без права edit — видно, но заблокировано.
-//
-// ИЗМЕНЕНИЕ: bodyOverflow='hidden' теперь работает и во fullscreen, когда
-// содержимое — одна ячейка (columns=1, rows=1): такая ячейка растягивается
-// на всю свободную зону между шапкой и футером на ЛЮБОЙ высоте экрана
-// (включая длинные телефоны), а скроллится только её внутреннее содержимое.
-// Многоколоночные fullscreen-модалки по-прежнему пересобираются в один
-// столбец со скроллом тела — прежнее поведение не тронуто.
-//
-// Ранее: height применяется, rowSizes и bodyOverflow для десктопа.
+// ИЗМЕНЕНИЯ:
+//  • (Блок 1) Интеграция useScrollGuard — тач-скролл по телу модалки не фокусирует поля.
+//  • (Блок 4) Интеграция useHistoryBackClose — аппаратная кнопка «Назад» закрывает модалку.
+//  • (Ранее) Поля поддерживают ACL.
+//  • (Ранее) bodyOverflow='hidden' работает и во fullscreen для одноячеечных модалок.
 import React, { useEffect, useRef, useId } from 'react';
 import type { Theme } from '../themes/theme';
 import { IcoX } from './icons';
 import { useResponsive } from '../context/AppContext';
-import { useBodyScrollLock } from '../hooks';
+import { useBodyScrollLock, useScrollGuard, useHistoryBackClose } from '../hooks';
 import { useAcl, registerResource, Acl as AclField } from '../acl';
 
 export interface ModalField {
@@ -69,8 +62,7 @@ export interface ModalProps {
   rowSizes?: (string | number)[];
   /**
    * Скролл тела. 'hidden' — скроллится только содержимое ячейки.
-   * Во fullscreen работает для одноячеечных модалок: ячейка занимает всю
-   * свободную высоту, внутренние списки скроллятся сами. @default 'auto'
+   * Во fullscreen работает для одноячеечных модалок. @default 'auto'
    */
   bodyOverflow?: 'auto' | 'hidden';
   /** Доступность кнопки Ok. @default true */
@@ -100,7 +92,14 @@ export default function Modal({
   const { can } = useAcl();
   const fullscreen = fullscreenProp ?? isMobile;
   const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
+
+  /* ── ScrollGuard: тач-скролл тела модалки не фокусирует поля ── */
+  const { onPointerDown: guardDown, onPointerMove: guardMove, onPointerUp: guardUp } = useScrollGuard(12);
+
   useBodyScrollLock(isOpen);
+
+  /* ── Кнопка «Назад» закрывает модалку ── */
+  useHistoryBackClose(isOpen, onClose);
 
   const isTopmost = () => {
     const all = document.querySelectorAll('[data-modal="true"]');
@@ -182,10 +181,6 @@ export default function Modal({
   const gridToRender = fullscreen ? visibleFields.map((f) => [contentOf(f)]) : grid;
   const showFooter = showOk || showCancel;
 
-  // Фиксированная раскладка: на десктопе — всегда; во fullscreen — когда
-  // содержимое занимает одну строку (пересборка в столбец её не меняет).
-  // Тогда единственная ячейка тянется на всю свободную зону, а скролл
-  // остаётся внутри неё — без «пустого хвоста» на длинных экранах.
   const singleRow = gridToRender.length === 1;
   const fill = bodyOverflow === 'hidden' && (!fullscreen || singleRow);
   const templateRows = rowSizes && !fullscreen && rowSizes.length === gridToRender.length
@@ -231,12 +226,17 @@ export default function Modal({
             <IcoX s={18} />
           </button>
         </div>
-
-        <div style={{
-          padding: 20, overflowY: fill ? 'hidden' : 'auto', overscrollBehavior: 'contain',
-          flex: 1, minHeight: 0,
-          ...(fill ? { display: 'flex', flexDirection: 'column' } : null),
-        }}>
+        <div
+          style={{
+            padding: 20, overflowY: fill ? 'hidden' : 'auto', overscrollBehavior: 'contain',
+            flex: 1, minHeight: 0,
+            touchAction: 'pan-y',
+            ...(fill ? { display: 'flex', flexDirection: 'column' } : null),
+          }}
+          onPointerDown={guardDown}
+          onPointerMove={guardMove}
+          onPointerUp={guardUp}
+        >
           <div style={{
             display: 'grid', gridTemplateColumns: `repeat(${effectiveColumns}, 1fr)`,
             gridTemplateRows: templateRows, gap: 12,
@@ -262,7 +262,6 @@ export default function Modal({
             )}
           </div>
         </div>
-
         {showFooter && (
           <div style={{
             padding: '12px 20px', borderTop: `1px solid ${t.border}`,

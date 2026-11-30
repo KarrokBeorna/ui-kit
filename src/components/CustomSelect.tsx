@@ -1,18 +1,17 @@
 // CustomSelect.tsx — единый селект с поиском (single / multiple).
 //
 // ИЗМЕНЕНИЯ:
-//  • usePortal={false} теперь реально отличается: дропдаун позиционируется
-//    absolute внутри поля (участвует в локальном стекинге и обрезается
-//    overflow:hidden родителя). usePortal={true} — fixed в document.body.
-//  • Крестик «Очистить» больше не мигает дропдауном (field.IconActionButton
-//    гасит pointerdown; здесь stopPropagation включён).
-//  • Позиция fixed-дропдауна следит за сдвигом поля (watchLayout), а не только
-//    за его собственным ресайзом.
-
+//  • (Блок 1) Интеграция useScrollGuard — при тач-скролле по полю
+//    дропдаун не открывается. На таче preventDefault отложен до pointerup,
+//    чтобы браузер мог начать нативный скролл.
+//  • (Ранее) usePortal={false} — absolute внутри поля;
+//    usePortal={true} — fixed в document.body.
+//  • (Ранее) Крестик «Очистить» не мигает дропдауном.
+//  • (Ранее) Позиция fixed-дропдауна следит за сдвигом поля (watchLayout).
 import React, { useState, useId, useRef, useEffect, useLayoutEffect, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../themes/theme';
-import { watchLayout } from '../hooks';
+import { watchLayout, useScrollGuard } from '../hooks';
 import { IcoChevronDown, IcoCheck } from './icons';
 import { getInputStyle, FloatingLabel, FieldActions, ClearButton, IconActionButton, FieldError } from './field';
 
@@ -33,6 +32,7 @@ interface BaseProps {
   /** Блокировка поля. */
   disabled?: boolean;
 }
+
 interface SingleProps extends BaseProps {
   /** Одиночный выбор. @default 'single' */
   type?: 'single';
@@ -41,6 +41,7 @@ interface SingleProps extends BaseProps {
   /** Колбэк выбора. */
   onChange: (value: string) => void;
 }
+
 interface MultipleProps extends BaseProps {
   /** Множественный выбор. */
   type: 'multiple';
@@ -49,6 +50,7 @@ interface MultipleProps extends BaseProps {
   /** Колбэк изменения набора. */
   onChange: (values: string[]) => void;
 }
+
 export type CustomSelectProps = SingleProps | MultipleProps;
 
 /** Русская плюрализация с учётом 11–14. */
@@ -109,6 +111,7 @@ export default function CustomSelect(props: CustomSelectProps) {
   const selected: string[] = multiple
     ? (props as MultipleProps).value
     : (props as SingleProps).value ? [(props as SingleProps).value] : [];
+
   const emit = (vals: string[]) => {
     if (multiple) (props as MultipleProps).onChange(vals);
     else (props as SingleProps).onChange(vals[0] ?? '');
@@ -125,17 +128,22 @@ export default function CustomSelect(props: CustomSelectProps) {
   const dropdownRef = useRef<HTMLDivElement>(null);
   const fixedStyle = useDropdownPosition(open && usePortal, inputRef, dropdownRef);
 
+  /* ── ScrollGuard: защита от открытия дропдауна при тач-скролле ── */
+  const { onPointerDown: guardDown, onPointerMove: guardMove, onPointerUp: guardUp, isScrolling } = useScrollGuard(10);
+
   const floated = focused || open || selected.length > 0;
   const filtered = options.filter((o) => o.label.toLowerCase().includes(query.toLowerCase()));
   const allFilteredSelected = filtered.length > 0 && filtered.every((o) => selected.includes(o.value));
   const someFilteredSelected = filtered.some((o) => selected.includes(o.value));
 
   const close = () => { setOpen(false); setQuery(''); setFocused(false); };
+
   const openDropdown = () => {
-    if (disabled || open) return;
+    if (disabled || open || isScrolling()) return;
     setOpen(true); setFocused(true); setHighlight(0);
     requestAnimationFrame(() => inputRef.current?.focus());
   };
+
   const toggleDropdown = () => { if (open) { close(); inputRef.current?.blur(); } else openDropdown(); };
 
   const choose = (opt: SelectOption) => {
@@ -147,11 +155,13 @@ export default function CustomSelect(props: CustomSelectProps) {
       close();
     }
   };
+
   const toggleAll = () => {
     if (disabled) return;
     if (allFilteredSelected) emit(selected.filter((v) => !filtered.some((o) => o.value === v)));
     else emit([...selected, ...filtered.filter((o) => !selected.includes(o.value)).map((o) => o.value)]);
   };
+
   const handleClear = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (disabled) return;
     e.stopPropagation();
@@ -172,6 +182,7 @@ export default function CustomSelect(props: CustomSelectProps) {
   }, [open]);
 
   useEffect(() => { setHighlight(0); }, [query, open]);
+
   useEffect(() => {
     if (!open) return;
     dropdownRef.current?.querySelector(`[data-idx="${highlight}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -282,7 +293,25 @@ export default function CustomSelect(props: CustomSelectProps) {
     <div ref={containerRef} style={{ position: 'relative', width: '100%' }}>
       <div
         style={{ position: 'relative', cursor: disabled ? 'not-allowed' : 'pointer' }}
-        onPointerDown={(e) => { e.preventDefault(); if (!disabled) openDropdown(); }}
+        onPointerDown={(e) => {
+          guardDown(e);
+          if (e.pointerType === 'touch') {
+            // На таче не делаем preventDefault сразу — даём браузеру начать скролл.
+            // Дропдаун откроется на pointerup, если жест не был скроллом.
+            return;
+          }
+          e.preventDefault();
+          if (!disabled) openDropdown();
+        }}
+        onPointerMove={guardMove}
+        onPointerUp={(e) => {
+          guardUp(e);
+          // Для тача: открываем только если это был тап, а не скролл
+          if (e.pointerType === 'touch' && !isScrolling() && !disabled && !open) {
+            e.preventDefault();
+            openDropdown();
+          }
+        }}
       >
         <input
           ref={inputRef} id={id}
@@ -291,7 +320,7 @@ export default function CustomSelect(props: CustomSelectProps) {
           aria-autocomplete="list" aria-haspopup="listbox"
           value={open ? query : displayValue}
           onChange={(e) => { if (!disabled) setQuery(e.target.value); }}
-          onFocus={() => { if (!disabled) { setFocused(true); if (!open) openDropdown(); } }}
+          onFocus={() => { if (!disabled && !isScrolling()) { setFocused(true); if (!open) openDropdown(); } }}
           onKeyDown={onKeyDown}
           readOnly={!open} placeholder="" disabled={disabled} autoComplete="off"
           style={{

@@ -2,6 +2,12 @@
 // настройки + авторизация + HTTP-клиент для useFetch + базовые стили + ACL.
 //
 // ИЗМЕНЕНИЯ:
+//  • (Блок 2) BoundPageLayoutProps расширяется пропом 'mergeMobileHeader' и
+//    пробрасывает его в PageLayout: на мобильном при наличии блока
+//    «заголовок + Actions» полноценный Header скрывается, бургер + иконка
+//    сервиса встраиваются в строку заголовка.
+//
+// Ранее:
 //  • isAdmin и AdminRoute удалены: «Администратор» — обычная роль из БД.
 //    Остался webAdmin (env-учётка) — он обходит любые проверки прав.
 //  • AclLayer прокидывает пользователя в AclProvider; onDiscoverResources
@@ -43,7 +49,6 @@ import { AclProvider, canView, registerResource, type AclGrants, type AclResourc
 /* ───────────────────────── Media queries ───────────────────────── */
 
 const mqlCache = new Map<string, MediaQueryList>();
-
 function getMQL(query: string): MediaQueryList | null {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null;
   let mql = mqlCache.get(query);
@@ -106,7 +111,6 @@ function ResponsiveLayer({
   const hoverQ = useMediaQuery('(hover: hover)');
   const touchQ = useMediaQuery('(pointer: coarse)');
   const reducedQ = useMediaQuery('(prefers-reduced-motion: reduce)');
-
   const value = useMemo<ResponsiveValue>(() => {
     if (forceMode) {
       const m = forceMode === 'mobile', t = forceMode === 'tablet';
@@ -122,7 +126,6 @@ function ResponsiveLayer({
       hasHover: hoverQ, isTouch: touchQ, prefersReducedMotion: reducedQ,
     };
   }, [mobileQ, tabletQ, hoverQ, touchQ, reducedQ, forceMode]);
-
   return <ResponsiveCtx.Provider value={value}>{children}</ResponsiveCtx.Provider>;
 }
 
@@ -179,7 +182,6 @@ export function usePersistentState<T>(
 ): [T, Dispatch<SetStateAction<T>>] {
   const optsRef = useRef(options); optsRef.current = options;
   const initialRef = useRef(initial); initialRef.current = initial;
-
   const read = useCallback((): T => {
     if (typeof window === 'undefined') return initialRef.current;
     try {
@@ -191,13 +193,10 @@ export function usePersistentState<T>(
       return parsed;
     } catch { return initialRef.current; }
   }, [key]);
-
   const [value, setValue] = useState<T>(read);
-
   useEffect(() => {
     try { window.localStorage.setItem(key, (optsRef.current.serialize ?? defaultSerialize)(value)); } catch { /* ignore */ }
   }, [key, value]);
-
   const syncTabs = options.syncTabs ?? true;
   useEffect(() => {
     if (!syncTabs || typeof window === 'undefined') return;
@@ -205,7 +204,6 @@ export function usePersistentState<T>(
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [key, syncTabs, read]);
-
   return [value, setValue];
 }
 
@@ -245,6 +243,8 @@ export interface BaseUIState {
 export interface ProfileModalProps<TUser> {
   theme: Theme; isOpen: boolean; onClose: () => void; user: TUser | null;
 }
+
+export interface BaseUIStateFull extends BaseUIState {}
 
 export interface AppModuleOptions<TUser extends BaseUser, S extends SettingsSchema> {
   siteName: string;
@@ -305,7 +305,7 @@ export interface ModuleProviderProps {
 }
 
 export type BoundPageLayoutProps = Pick<
-  PageLayoutProps, 'title' | 'actions' | 'children' | 'padding' | 'paddingBottom'
+  PageLayoutProps, 'title' | 'actions' | 'children' | 'padding' | 'paddingBottom' | 'mergeMobileHeader'  // ← ДОБАВЛЕНО: 'mergeMobileHeader'
 >;
 
 const DEFAULT_ENDPOINTS: AuthEndpoints = {
@@ -340,7 +340,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       defaultPerPage: defPerPage = 50, mobileBreakpoint = 640,
       loginPath = '/login', homePath = '/', noAccess,
     } = options;
-
     const msg = { ...DEFAULT_MESSAGES, ...messages };
     const settingsEntries = Object.entries(settings ?? {}) as [string, SettingDef<any>][];
 
@@ -348,15 +347,12 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     const UIContext = createContext<(BaseUIState & SettingValues<S> & SettingSetters<S>) | undefined>(undefined);
 
     /* ── Auth ── */
-
     const AuthProvider = ({ children, axiosInstance = defaultAxios, endpoints: override }: ModuleProviderProps) => {
       const endpoints = useMemo<AuthEndpoints>(
         () => ({ ...DEFAULT_ENDPOINTS, ...defaultEndpoints, ...override }), [override]);
-
       const [user, setUser] = useState<TUser | null>(null);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState<string | null>(null);
-
       const fetchUser = useCallback(async (silent = false) => {
         if (!silent) { setLoading(true); setError(null); }
         try {
@@ -370,29 +366,13 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           if (!silent) setLoading(false);
         }
       }, [axiosInstance, endpoints.me]);
-
       useEffect(() => { void fetchUser(); }, [fetchUser]);
-
       useEffect(() => {
         const id = axiosInstance.interceptors.response.use(
           (r) => r,
           (err: AxiosError) => { if (err.response?.status === 401) setUser(null); return Promise.reject(err); });
         return () => { axiosInstance.interceptors.response.eject(id); };
       }, [axiosInstance]);
-
-      const hasUser = !!user;
-      useEffect(() => {
-        if (!hasUser || refreshOn.length === 0) return;
-        const refresh = () => { void fetchUser(true); };
-        const onVis = () => { if (document.visibilityState === 'visible') refresh(); };
-        if (refreshOn.includes('focus')) window.addEventListener('focus', refresh);
-        if (refreshOn.includes('visibility')) document.addEventListener('visibilitychange', onVis);
-        return () => {
-          window.removeEventListener('focus', refresh);
-          document.removeEventListener('visibilitychange', onVis);
-        };
-      }, [hasUser, fetchUser]);
-
       const login = useCallback(async (username: string, password: string) => {
         setError(null);
         try {
@@ -404,7 +384,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           throw err;
         }
       }, [axiosInstance, endpoints.login]);
-
       const logout = useCallback(async () => {
         setError(null);
         try {
@@ -412,10 +391,8 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           await axiosInstance.post(endpoints.logout);
         } catch { /* ignore */ } finally { setUser(null); }
       }, [axiosInstance, endpoints.logout, endpoints.sessionEnd]);
-
       const refreshUser = useCallback(async () => { await fetchUser(true); }, [fetchUser]);
       const clearError = useCallback(() => setError(null), []);
-
       const changePassword = useCallback(async (oldPassword: string, newPassword: string) => {
         try {
           await axiosInstance.post(endpoints.changePassword, { oldPassword, newPassword });
@@ -424,16 +401,13 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           throw new Error(e.response?.data?.error ?? msg.changePasswordFailed);
         }
       }, [axiosInstance, endpoints.changePassword]);
-
       const value = useMemo<AuthContextType<TUser>>(
         () => ({ user, loading, error, login, logout, refreshUser, clearError, changePassword }),
         [user, loading, error, login, logout, refreshUser, clearError, changePassword]);
-
       return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
     };
 
     /* ── UI + настройки ── */
-
     const UIProvider = ({
       children, storagePrefix = defaultPrefix, defaultTheme = defTheme,
       defaultLayout = defLayout, defaultPerPage = defPerPage, settingDefaults,
@@ -444,10 +418,8 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         { validate: oneOf('horizontal', 'vertical') });
       const [perPage, setPerPage] = usePersistentState<number>(`${storagePrefix}-per-page`, defaultPerPage,
         { validate: (v) => typeof v === 'number' && Number.isInteger(v) && v > 0 });
-
       const extraValues: Record<string, unknown> = {};
       const extraSetters: Record<string, unknown> = {};
-
       // Схема фиксирована при создании модуля → порядок хуков стабилен.
       for (const [key, def] of settingsEntries) {
         // eslint-disable-next-line react-hooks/rules-of-hooks
@@ -456,12 +428,10 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         extraValues[key] = v;
         extraSetters[setterName(key)] = setV;
       }
-
       const value = useMemo(
         () => ({ theme, layout, perPage, setTheme, setLayout, setPerPage, ...extraValues, ...extraSetters }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [theme, layout, perPage, ...Object.values(extraValues)]);
-
       return <UIContext.Provider value={value as BaseUIState & SettingValues<S> & SettingSetters<S>}>{children}</UIContext.Provider>;
     };
 
@@ -470,13 +440,11 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       if (!ctx) throw new Error('useAuth must be used within AppProvider');
       return ctx;
     };
-
     const useUI = (): BaseUIState & SettingValues<S> & SettingSetters<S> => {
       const ctx = useContext(UIContext);
       if (!ctx) throw new Error('useUI must be used within AppProvider');
       return ctx;
     };
-
     /** Auth + UI + настройки одним объектом (мемоизирован). */
     const useApp = (): AppContextType<TUser, S> => {
       const auth = useAuth();
@@ -485,7 +453,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     };
 
     /* ── ACL ── */
-
     const AclLayer = ({ children }: { children: ReactNode }) => {
       const { user } = useAuth();
       return <AclProvider user={user} onDiscover={onDiscoverResources}>{children}</AclProvider>;
@@ -507,20 +474,17 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     };
 
     /* ── Guards ── */
-
     const noAccessNode = noAccess ?? (
       <div style={{ padding: 40, textAlign: 'center', fontSize: 15, lineHeight: 1.6 }}>
         У вас нет доступных разделов.<br />Обратитесь к администратору для назначения роли.
       </div>
     );
-
     const ProtectedRoute = ({ children, redirectTo = loginPath }: { children?: ReactNode; redirectTo?: string }) => {
       const { user, loading } = useAuth();
       if (loading) return null;
       if (!user) return <Navigate to={redirectTo} replace />;
       return <>{children ?? <Outlet />}</>;
     };
-
     /** Guard по ресурсу: гость → login, нет права → home. */
     const AclRoute = ({ id, children, redirectTo = loginPath, forbiddenRedirectTo = homePath }:
       { id: string; children?: ReactNode; redirectTo?: string; forbiddenRedirectTo?: string }) => {
@@ -530,7 +494,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       if (!canView(user, id)) return <Navigate to={forbiddenRedirectTo} replace />;
       return <>{children ?? <Outlet />}</>;
     };
-
     const WebAdminRoute = ({ children, redirectTo = loginPath, forbiddenRedirectTo = homePath }:
       { children?: ReactNode; redirectTo?: string; forbiddenRedirectTo?: string }) => {
       const { user, loading } = useAuth();
@@ -539,7 +502,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       if (!user.webAdmin) return <Navigate to={forbiddenRedirectTo} replace />;
       return <>{children ?? <Outlet />}</>;
     };
-
     const TabGuard = ({ tabId, children, redirectTo }: { tabId: string; children: ReactNode; redirectTo?: string }) => {
       const { user, loading } = useAuth();
       if (loading) return null;
@@ -550,15 +512,12 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     };
 
     /* ── Привязанный PageLayout ── */
-
-    const BoundPageLayout = ({ title, actions, children, padding, paddingBottom }: BoundPageLayoutProps) => {
+    const BoundPageLayout = ({ title, actions, children, padding, paddingBottom, mergeMobileHeader }: BoundPageLayoutProps) => {  // ← ДОБАВЛЕНО: mergeMobileHeader
       const { user, logout, changePassword, refreshUser, theme, layout, setTheme, setLayout } = useApp();
       const [profileOpen, setProfileOpen] = useState(false);
-
       const canSeeProfile = !!profile && (profile.canSee?.(user) ?? (!!user && !user.webAdmin));
       const ProfileModal = profile?.Modal;
       const showNavigation = showNavigationFor?.(user) ?? true;
-
       // Пункты навигации объявляют себя ресурсами kind='header'.
       useEffect(() => {
         for (const tab of tabs) {
@@ -568,7 +527,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           }
         }
       }, []);
-
       // Смена пароля: клиент, эндпоинт и текст ошибки — из auth-слоя модуля.
       // После успеха тихо сверяем сессию: если бэкенд её сбросил при смене
       // пароля, interceptor обнулит user и guards уведут на страницу входа.
@@ -582,7 +540,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           : undefined,
         ...(headerProps ?? {}),
       }), [allowPasswordChange, changePassword, refreshUser]);
-
       return (
         <>
           <PageLayout
@@ -592,12 +549,12 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
             theme={theme} onThemeChange={setTheme}
             layout={layout} onLayoutChange={setLayout}
             showNavigation={showNavigation}
+            mergeMobileHeader={mergeMobileHeader}   // ← ДОБАВЛЕНО
             onProfileClick={canSeeProfile ? () => setProfileOpen(true) : undefined}
             title={title} actions={actions} padding={padding} paddingBottom={paddingBottom}
           >
             {children}
           </PageLayout>
-
           {canSeeProfile && ProfileModal && (
             <ProfileModal theme={themes[theme]} isOpen={profileOpen} onClose={() => setProfileOpen(false)} user={user} />
           )}

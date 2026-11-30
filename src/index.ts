@@ -36,7 +36,7 @@ export { FilterBar } from './components/FilterBar';
 export type { FilterBarProps, FilterItem } from './components/FilterBar';
 
 /* Каркас */
-export { Header, ThemeSwitcher, LayoutToggle } from './components/Header';
+export { Header, ThemeSwitcher, LayoutToggle, MobileMenuButton, MOBILE_HEADER_MIN } from './components/Header';
 export type { HeaderProps, HeaderNavTab, HeaderNavTabChild, ThemeSwitcherProps, LayoutToggleProps, LayoutMode } from './components/Header';
 export { PageLayout } from './components/PageLayout';
 export type { PageLayoutProps, FooterConfig } from './components/PageLayout';
@@ -82,9 +82,11 @@ export type {
 /* Хуки */
 export {
   useFetch, useModalForm, useAutoRefresh, isOverlayOpen, useAutofocus,
-  useDebouncedValue, useResizeObserver, useBodyScrollLock, useStyleTag, useIsoLayoutEffect, watchLayout,
+  useDebouncedValue, useResizeObserver, useBodyScrollLock, useStyleTag,
+  useIsoLayoutEffect, watchLayout,
+  useScrollGuard, useFullscreen, useHistoryBackClose,
 } from './hooks';
-export type { UseFetchOptions, UseFetchResult, UseAutoRefreshOptions, UseAutofocusOptions } from './hooks';
+export type { UseFetchOptions, UseFetchResult, UseAutoRefreshOptions, UseAutofocusOptions, ScrollGuardResult, UseFullscreenResult } from './hooks';
 
 /* Утилиты, поиск, базовые стили */
 export * from './utils';

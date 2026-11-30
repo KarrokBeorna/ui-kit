@@ -1,19 +1,28 @@
 // PageLayout.tsx — каркас страницы: Header + заголовок + контент + футер.
 //
-// ИЗМЕНЕНИЯ:
-//  • Переменные скроллбаров/color-scheme выставляет useGlobalStyles(theme) —
-//    одна реализация на библиотеку, работает и на страницах без PageLayout.
-//  • Футер: line-height зафиксирован как 'normal' — его высота больше не
-//    зависит от наследуемой типографики.
-
+// ИЗМЕНЕНИЯ (Блок 2):
+//  • Проп mergeMobileHeader (default true): на мобильном при наличии
+//    блока «заголовок + Actions» полноценный Header не рендерится —
+//    бургер + иконка сервиса встраиваются в строку заголовка страницы.
+//  • При скрытии шапки добавляется paddingTop с safe-area-inset-top.
+//
+// ИЗМЕНЕНИЯ (Блок 3):
+//  • Проп allowFullscreen (default false): кнопка полноэкранного режима
+//    рядом с заголовком. Скрывает браузерные элементы (адресная строка,
+//    навигация) через Fullscreen API.
+//
+// Ранее:
+//  • Переменные скроллбаров/color-scheme выставляет useGlobalStyles(theme).
+//  • Футер: line-height зафиксирован как 'normal'.
 import React, { useCallback, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Header, type HeaderProps, type LayoutMode } from './Header';
 import { colorScheme, themes, type Theme, type ThemeName } from '../themes/theme';
 import { useResponsive } from '../context/AppContext';
-import { useStyleTag } from '../hooks';
+import { useStyleTag, useFullscreen } from '../hooks';
 import { useGlobalStyles } from '../styles/global';
 import { filterNavTabs, matchActiveTab, type NavTab, type NavUser } from './Nav';
+import { IcoFullscreen, IcoExitFullscreen } from './icons';
 
 /** Подпись автора в футере. */
 export interface FooterConfig {
@@ -47,6 +56,18 @@ export interface PageLayoutProps<TUser extends NavUser = NavUser> {
   onLayoutChange: (l: LayoutMode) => void;
   /** Показывать навигацию: пункты меню, бургер и мобильный drawer. @default true */
   showNavigation?: boolean;
+  /**
+   * Мобильный: объединять шапку с блоком заголовка страницы (бургер + иконка
+   * сервиса рядом с title), не рендеря отдельный Header. Отключите, если
+   * странице нужна полная шапка даже при наличии actions. @default true
+   */
+  mergeMobileHeader?: boolean;
+  /**
+   * Показывать кнопку полноэкранного режима рядом с заголовком.
+   * Полноэкранный режим скрывает браузерную адресную строку и навигацию,
+   * освобождая максимум пространства на мобильном. @default false
+   */
+  allowFullscreen?: boolean;
   /** Заголовок страницы. */
   title?: string;
   /** Действия справа от заголовка. */
@@ -111,6 +132,8 @@ const CreatorFooter = ({ siteName, theme, config }: { siteName: string; theme: T
 export function PageLayout<TUser extends NavUser = NavUser>({
   siteName, logo, user, tabs, guestTabs = false, onSignOut,
   theme, onThemeChange, layout, onLayoutChange, showNavigation = true,
+  mergeMobileHeader = true,
+  allowFullscreen = false,
   title, actions, padding, paddingBottom,
   scrollMode = 'content', onProfileClick, headerProps, footer, children,
 }: PageLayoutProps<TUser>) {
@@ -120,10 +143,9 @@ export function PageLayout<TUser extends NavUser = NavUser>({
   const navigate = useNavigate();
   const location = useLocation();
   const { isMobile } = useResponsive();
-
+  const { isFullscreen, toggle: toggleFullscreen } = useFullscreen();
   const handleSignIn = useCallback(() => navigate('/login'), [navigate]);
   const handleSignOut = useCallback(async () => { await onSignOut(); navigate('/login'); }, [onSignOut, navigate]);
-
   const effectiveLayout: LayoutMode = isMobile || !showNavigation ? 'horizontal' : layout;
   const navTabs = useMemo(
     () => (showNavigation ? filterNavTabs(tabs, user, { guestTabs }) : []),
@@ -131,35 +153,72 @@ export function PageLayout<TUser extends NavUser = NavUser>({
   const activeTab = matchActiveTab(location.pathname, navTabs);
   const showHeaderBlock = Boolean(title) || Boolean(actions);
 
+  // Блок 2.1: на мобильном при наличии блока «заголовок + Actions» отдельная
+  // шапка не рендерится — бургер и иконка сервиса встраиваются в строку заголовка.
+  const hideMobileHeader = isMobile && mergeMobileHeader && showHeaderBlock;
+
+  // Общие пропсы шапки — используются и обычным, и embedded-рендером.
+  const headerCommonProps: HeaderProps = {
+    t, layout: effectiveLayout,
+    activeTab, onTabChange: navigate,
+    isLoggedIn: !!user, onSignIn: handleSignIn, onSignOut: handleSignOut,
+    userName: user?.name, navTabs, showNavigation,
+    siteName, logoSvg: logo,
+    onProfileClick, showSettings: false,
+    showMoscowTime: true, showLayoutToggle: !isMobile && showNavigation, showThemeSwitcher: true,
+    onLayoutChange, currentTheme: theme, onThemeChange,
+    ...headerProps,
+  };
+
+  const contentPadding = padding ?? 'clamp(12px, 3vw, 24px)';
+
   return (
     <div className="kbs-shell" style={{
       height: '100dvh', overflow: 'hidden', display: 'flex', boxSizing: 'border-box',
       flexDirection: effectiveLayout === 'vertical' ? 'row' : 'column',
       background: t.bg, color: t.text, colorScheme: colorScheme(t.bg),
     }}>
-      <Header
-        t={t} layout={effectiveLayout}
-        activeTab={activeTab} onTabChange={navigate}
-        isLoggedIn={!!user} onSignIn={handleSignIn} onSignOut={handleSignOut}
-        userName={user?.name} navTabs={navTabs} showNavigation={showNavigation}
-        siteName={siteName} logoSvg={logo}
-        onProfileClick={onProfileClick} showSettings={false}
-        showMoscowTime showLayoutToggle={!isMobile && showNavigation} showThemeSwitcher
-        onLayoutChange={onLayoutChange}
-        currentTheme={theme} onThemeChange={onThemeChange}
-        {...headerProps}
-      />
+      {/* Рендерим полноценный Header только если не скрываем его на мобильном */}
+      {!hideMobileHeader && <Header {...headerCommonProps} />}
       <div className="kbs-content" style={{
         flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, boxSizing: 'border-box',
-        padding: padding ?? 'clamp(12px, 3vw, 24px)',
+        padding: contentPadding,
         paddingBottom: paddingBottom ?? 'calc(env(safe-area-inset-bottom, 0px) + 8px)',
+        // Мобильный: отступ сверху под системную строку состояния, раз шапка скрыта
+        paddingTop: hideMobileHeader
+          ? `calc(env(safe-area-inset-top, 0px) + ${contentPadding})`
+          : undefined,
       }}>
         {showHeaderBlock && (
           <div className="kbs-page-head" style={{
             flexShrink: 0, display: 'flex', justifyContent: 'space-between',
             alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8,
           }}>
-            {title && <h2 className="kbs-page-title" style={{ margin: 0, color: t.text, fontSize: 'clamp(18px, 2.5vw, 24px)' }}>{title}</h2>}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+              {/* Блок 2.1: бургер + логотип вместо полноценной шапки */}
+              {hideMobileHeader && <Header {...headerCommonProps} mobileEmbedded />}
+              {/* Блок 3.3: кнопка полноэкранного режима */}
+              {allowFullscreen && (
+                <button type="button" onClick={toggleFullscreen}
+                  aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
+                  title={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
+                  style={{
+                    background: 'transparent', border: `1px solid ${t.border}`, borderRadius: 8,
+                    color: t.iconColor, cursor: 'pointer', padding: 6,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    minWidth: 36, minHeight: 36, flexShrink: 0, touchAction: 'manipulation',
+                    transition: 'color 0.15s, border-color 0.15s',
+                  }}>
+                  {isFullscreen ? <IcoExitFullscreen s={16} /> : <IcoFullscreen s={16} />}
+                </button>
+              )}
+              {title && (
+                <h2 className="kbs-page-title" style={{
+                  margin: 0, color: t.text, fontSize: 'clamp(18px, 2.5vw, 24px)',
+                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+                }}>{title}</h2>
+              )}
+            </div>
             {actions && <div className="kbs-page-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{actions}</div>}
           </div>
         )}

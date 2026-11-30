@@ -1,18 +1,18 @@
 // FilterBar.tsx — сворачиваемая панель фильтров (применение по мере изменения).
 //
-// ИЗМЕНЕНИЕ: футер больше не «просвечивает» метками полей при скролле тела.
-// Каждая ячейка фильтра изолирована (position:relative + zIndex:0 — плавающая
-// метка с zIndex:1 остаётся внутри своей ячейки), а липкий футер поднят на zIndex:3
-// и всегда непрозрачен. Футер липкий и на десктопе, когда тело скроллится.
-
+// ИЗМЕНЕНИЯ:
+//  • (Блок 1) Интеграция useScrollGuard — тач-скролл тела фильтров не фокусирует поля.
+//  • (Блок 3) Проп pinnable + кнопка закрепления. Закреплённая панель
+//    остаётся видимой при скролле контента (position: sticky).
+//  • (Ранее) Футер изолирован от плавающих меток полей.
 import {
   useState, useRef, useEffect, useId, type CSSProperties, type ReactNode,
 } from 'react';
 import type { Theme } from '../themes/theme';
-import { IcoFilter, IcoX, IcoChevronDown, ExportIcon } from './icons';
+import { IcoFilter, IcoX, IcoChevronDown, ExportIcon, IcoPin } from './icons';
 import Button from './Button';
 import { useResponsive } from '../context/AppContext';
-import { useStyleTag } from '../hooks';
+import { useStyleTag, useScrollGuard } from '../hooks';
 
 export interface FilterItem {
   /** Компонент фильтра. */
@@ -50,6 +50,12 @@ export interface FilterBarProps {
   scrollable?: boolean;
   /** Затемнение фона на мобильном при раскрытии. */
   mobileBackdrop?: boolean;
+  /**
+   * Разрешить закрепление панели фильтров на мобильном.
+   * Закреплённая панель остаётся видимой при скролле контента.
+   * @default true
+   */
+  pinnable?: boolean;
 }
 
 const CSS = `
@@ -63,16 +69,24 @@ export function FilterBar({
   theme: t, filters, activeCount = 0, chips = [], onReset,
   open: externalOpen, onOpenChange, onExport, exportLabel = 'Экспорт в Excel',
   gridCols = 1, mobileMaxHeight, scrollable = true, mobileBackdrop = false,
+  pinnable = true,
 }: FilterBarProps) {
   useStyleTag('kbs-filter-bar-css', CSS);
   const { isMobile } = useResponsive();
   const effectiveCols = isMobile ? 1 : gridCols;
   const [internalOpen, setInternalOpen] = useState(true);
+  const [pinned, setPinned] = useState(false);
+  const canPin = pinnable && isMobile;
+
+  /* ── ScrollGuard: тач-скролл тела фильтров не фокусирует поля ── */
+  const { onPointerDown: guardDown, onPointerMove: guardMove, onPointerUp: guardUp } = useScrollGuard(12);
+
   const open = externalOpen ?? internalOpen;
   const setOpen = (v: boolean) => {
     if (externalOpen === undefined) setInternalOpen(v);
     onOpenChange?.(v);
   };
+
   const bodyId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
   const [bodyH, setBodyH] = useState(0);
@@ -100,18 +114,22 @@ export function FilterBar({
     rows[row].push({ component, cols });
   });
   const sortedRows = Object.keys(rows).sort((a, b) => Number(a) - Number(b));
+
   const isScrollable = isMobile ? true : scrollable;
   const maxBodyHeight: string | number = open
     ? isMobile
       ? `min(${bodyH || 600}px, ${mobileMaxHeight ?? 'calc(100dvh - 140px)'})`
       : `${bodyH || 600}px`
     : 0;
+
   const showChips = !open && !isMobile && chips.length > 0;
+
   const chipStyle: CSSProperties = {
     padding: '2px 9px', borderRadius: 20, fontSize: 11, fontFamily: 'system-ui', fontWeight: 500,
     color: t.accent, background: t.navHoverBg, border: `1px solid ${t.border}`,
     whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
   };
+
   const hasFooter = !!onExport || !!onReset;
 
   return (
@@ -121,15 +139,22 @@ export function FilterBar({
           style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 9 }} />
       )}
       <div style={{
-        position: 'relative', background: t.bgSurface, border: `1px solid ${t.border}`,
-        borderRadius: 14, marginBottom: 16, overflow: 'hidden',
-        zIndex: isMobile && mobileBackdrop && open ? 10 : 'auto',
+        position: canPin && pinned ? 'sticky' : 'relative',
+        top: canPin && pinned ? 0 : undefined,
+        background: t.bgSurface,
+        border: `1px solid ${t.border}`,
+        ...(canPin && pinned ? { borderTop: 'none', borderRadius: '0 0 14px 14px', boxShadow: t.shadowLg } : { borderRadius: 14 }),
+        marginBottom: 16,
+        overflow: 'hidden',
+        zIndex: canPin && pinned ? 50 : (isMobile && mobileBackdrop && open ? 10 : 'auto'),
         '--kbs-fb-accent': t.accent, '--kbs-fb-hover': t.navHoverBg,
-      } as CSSProperties}>
+      } as unknown as CSSProperties}>
+        {/* Шапка */}
         <div style={{
           position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           padding: '12px 18px', gap: 12, userSelect: 'none',
         }}>
+          {/* Кнопка-переключатель */}
           <button type="button" className="kbs-filter-toggle" onClick={() => setOpen(!open)}
             aria-expanded={open} aria-controls={bodyId}
             aria-label={open ? 'Свернуть фильтры' : 'Развернуть фильтры'}
@@ -137,6 +162,7 @@ export function FilterBar({
               position: 'absolute', inset: 0, padding: 0, margin: 0, border: 'none',
               background: 'transparent', cursor: 'pointer', zIndex: 0, touchAction: 'manipulation',
             }} />
+          {/* Левая часть */}
           <div style={{ position: 'relative', zIndex: 1, pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
             <span style={{ color: t.accent, display: 'flex' }}><IcoFilter /></span>
             <span style={{ fontFamily: 'system-ui', fontWeight: 600, fontSize: 14, color: t.text, whiteSpace: 'nowrap' }}>Фильтры</span>
@@ -149,6 +175,7 @@ export function FilterBar({
               }}>{activeCount}</span>
             )}
           </div>
+          {/* Правая часть */}
           <div style={{
             position: 'relative', zIndex: 1, pointerEvents: 'none',
             display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, flex: '0 1 auto', minWidth: 0,
@@ -166,23 +193,46 @@ export function FilterBar({
                 </Button>
               </div>
             )}
+            {/* Кнопка закрепления (только на мобильном) */}
+            {canPin && (
+              <div style={{ pointerEvents: 'auto', flexShrink: 0, display: 'flex' }}>
+                <button type="button"
+                  onClick={(e) => { e.stopPropagation(); setPinned(!pinned); }}
+                  aria-label={pinned ? 'Открепить фильтры' : 'Закрепить фильтры'}
+                  aria-pressed={pinned}
+                  style={{
+                    background: pinned ? t.navHoverBg : 'transparent',
+                    border: 'none', cursor: 'pointer',
+                    color: pinned ? t.accent : t.iconColor,
+                    padding: 4, borderRadius: 6,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    minWidth: 32, minHeight: 32, touchAction: 'manipulation',
+                    transition: 'color 0.15s, background 0.15s',
+                  }}>
+                  <IcoPin s={14} />
+                </button>
+              </div>
+            )}
             <span aria-hidden style={{ color: t.textMuted, display: 'flex', flexShrink: 0 }}>
               <IcoChevronDown open={open} />
             </span>
           </div>
         </div>
-
+        {/* Тело */}
         <div ref={bodyRef} id={bodyId} style={{
           maxHeight: maxBodyHeight, overflow: open ? (isScrollable ? 'auto' : 'hidden') : 'hidden',
           overscrollBehavior: 'contain', transition: 'max-height 0.32s cubic-bezier(0.4,0,0.2,1)',
           WebkitOverflowScrolling: 'touch',
-        }}>
+          touchAction: 'pan-y',
+        }}
+          onPointerDown={guardDown}
+          onPointerMove={guardMove}
+          onPointerUp={guardUp}
+        >
           <div style={{ padding: '16px 18px 0', borderTop: `1px solid ${t.borderSubtle}`, display: 'flex', flexDirection: 'column', gap: 12 }}>
             {sortedRows.map((rowKey) => (
               <div key={rowKey} style={{ display: 'grid', gridTemplateColumns: `repeat(${effectiveCols}, 1fr)`, gap: 14 }}>
                 {rows[Number(rowKey)].map((item, idx) => (
-                  // position+zIndex:0 isolирует стекинг ячейки: плавающие метки (zIndex:1)
-                  // не всплывают над липким футером.
                   <div key={idx} style={{
                     gridColumn: `span ${Math.min(item.cols, effectiveCols)}`,
                     minWidth: 0, position: 'relative', zIndex: 0,

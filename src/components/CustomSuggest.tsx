@@ -1,9 +1,12 @@
 // CustomSuggest.tsx — поле «поиск с подсказками»: произвольные элементы, свой рендер опции,
 // клавиатура, портал. Заменяет самописные саджесты в проектах.
+//
+// ИЗМЕНЕНИЕ (Блок 1): интеграция useScrollGuard — при тач-скролле по полю
+// не открывается список подсказок и не возникает ложный фокус.
 import React, { useId, useLayoutEffect, useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../themes/theme';
-import { watchLayout } from '../hooks';
+import { watchLayout, useScrollGuard } from '../hooks';
 import { getInputStyle, FloatingLabel, FieldActions, ClearButton, FieldError } from './field';
 
 export interface CustomSuggestProps<T> {
@@ -17,7 +20,7 @@ export interface CustomSuggestProps<T> {
   onChange: (value: string) => void;
   /** Полный список кандидатов. */
   items: T[];
-  /**Predicate совпадения элемента с запросом. */
+  /** Predicate совпадения элемента с запросом. */
   filter: (item: T, query: string) => boolean;
   /** Ключ элемента для списка. */
   optionKey: (item: T) => string | number;
@@ -52,6 +55,9 @@ export default function CustomSuggest<T>({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  /* ── ScrollGuard: защита от открытия подсказок при тач-скролле ── */
+  const { onPointerDown: guardDown, onPointerMove: guardMove, onPointerUp: guardUp, isScrolling } = useScrollGuard(10);
+
   const query = value.trim();
   const filtered = useMemo(() => {
     if (!query) return [];
@@ -59,7 +65,6 @@ export default function CustomSuggest<T>({
     for (const it of items) { if (filter(it, query)) { out.push(it); if (out.length >= maxItems) break; } }
     return out;
   }, [items, query, filter, maxItems]);
-
   const show = open && !!query && !disabled;
   const floated = focused || value.length > 0;
 
@@ -100,6 +105,7 @@ export default function CustomSuggest<T>({
   }, [show]);
 
   useEffect(() => { setHi(0); }, [query]);
+
   useEffect(() => {
     if (show) listRef.current?.querySelector(`[data-idx="${hi}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [hi, show]);
@@ -138,13 +144,22 @@ export default function CustomSuggest<T>({
 
   return (
     <div ref={wrapRef} style={{ position: 'relative', width: '100%' }}>
-      <div style={{ position: 'relative' }}>
+      <div
+        style={{ position: 'relative' }}
+        onPointerDown={guardDown}
+        onPointerMove={guardMove}
+        onPointerUp={guardUp}
+      >
         <input
           ref={inputRef} id={id} type="text" value={value} disabled={disabled} autoComplete="off"
           role="combobox" aria-expanded={show} aria-controls={listId} aria-autocomplete="list"
           aria-activedescendant={show && filtered[hi] ? `${listId}-${hi}` : undefined}
-          onChange={(e) => { onChange(e.target.value); setOpen(true); }}
-          onFocus={() => { setFocused(true); if (query) setOpen(true); }}
+          onChange={(e) => { onChange(e.target.value); if (!isScrolling()) setOpen(true); }}
+          onFocus={() => {
+            if (isScrolling()) return;
+            setFocused(true);
+            if (query) setOpen(true);
+          }}
           onBlur={() => setFocused(false)}
           onKeyDown={onKeyDown}
           style={getInputStyle(t, { error, focused, disabled, padding: '18px 44px 8px 16px', borderRadius: show ? '10px 10px 0 0' : 10 })}

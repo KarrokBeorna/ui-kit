@@ -1,9 +1,11 @@
 // CustomInput.tsx — единое текстовое поле. Объединяет TextInput, NumberInput,
 // PasswordInput, DateTimePicker и Textarea через проп type.
-
+//
+// ИЗМЕНЕНИЕ (Блок 1): интеграция useScrollGuard — при тач-скролле по полю
+// не возникает ложный фокус.
 import React, { forwardRef, useId, useRef, useState, type ForwardedRef } from 'react';
 import { colorScheme, type Theme } from '../themes/theme';
-import { useStyleTag } from '../hooks';
+import { useStyleTag, useScrollGuard } from '../hooks';
 import { IcoEye, IcoArrowUp, IcoArrowDown, IcoX, CalendarIcon, ClockIcon, DateTimeIcon } from './icons';
 import { getInputStyle, FloatingLabel, FieldActions, ClearButton, IconActionButton, FieldError } from './field';
 
@@ -108,6 +110,9 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
     const innerRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
     useStyleTag('kbs-dtp-css', DTP_CSS);
 
+    /* ── ScrollGuard: защита от ложного фокуса при тач-скролле ── */
+    const { onPointerDown: guardDown, onPointerMove: guardMove, onPointerUp: guardUp, isScrolling } = useScrollGuard(10);
+
     const isTextarea = type === 'textarea';
     const isPassword = type === 'password';
     const isNumber = type === 'number';
@@ -152,19 +157,25 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
       try { el?.showPicker?.(); } catch { el?.click(); }
     };
 
+    const handleFocus = () => {
+      if (disabled) return;
+      // ScrollGuard: если жест распознан как скролл — не фокусируем
+      if (isScrolling()) return;
+      setFocused(true);
+    };
+
     const padRight = isTextarea ? 40 : isNumber ? 80 : isPassword ? (value ? 76 : 46) : isDateLike ? (value ? 70 : 46) : 40;
     const nativeType =
       type === 'datetime' ? 'datetime-local'
-      : isDateLike ? type
-      : isPassword ? (visible ? 'text' : 'password')
-      : type === 'tel' || isNumber ? 'text'
-      : type;
+        : isDateLike ? type
+          : isPassword ? (visible ? 'text' : 'password')
+            : type === 'tel' || isNumber ? 'text'
+              : type;
     const inputMode = type === 'tel' ? 'tel' : isNumber ? (allowDecimal ? 'decimal' : 'numeric') : undefined;
     const PickerIcon = type === 'date' ? CalendarIcon : type === 'time' ? ClockIcon : DateTimeIcon;
 
     const sharedProps = {
       id, value, disabled, autoFocus, placeholder: '',
-      onFocus: () => { if (!disabled) setFocused(true); },
       onBlur: () => { setFocused(false); setTouched(true); },
       autoComplete: isPassword ? (autoComplete ?? 'new-password') : 'off',
     };
@@ -189,18 +200,25 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
       borderRadius: 4, padding: 0, color: t.iconColor, transition: 'color 0.15s',
       opacity: disabled ? 0.5 : 1, touchAction: 'manipulation',
     };
+
     const keepFocus = (e: React.PointerEvent) => e.preventDefault();
     const hoverAccent = (e: React.PointerEvent<HTMLButtonElement>) => { if (e.pointerType === 'mouse' && !disabled) e.currentTarget.style.color = t.accent; };
     const hoverReset = (e: React.PointerEvent<HTMLButtonElement>) => { if (e.pointerType === 'mouse' && !disabled) e.currentTarget.style.color = t.iconColor; };
 
     return (
       <div style={{ width: '100%' }}>
-        <div style={{ position: 'relative' }}>
+        <div
+          style={{ position: 'relative' }}
+          onPointerDown={guardDown}
+          onPointerMove={guardMove}
+          onPointerUp={guardUp}
+        >
           {isTextarea ? (
             <textarea
               {...sharedProps} ref={setRefs as React.Ref<HTMLTextAreaElement>}
               rows={rows} maxLength={maxLength}
               onChange={(e) => handleChange(e.target.value)}
+              onFocus={handleFocus}
               style={fieldStyle}
             />
           ) : (
@@ -209,11 +227,11 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
               type={nativeType} inputMode={inputMode}
               className={isDateLike ? 'kbs-dtp' : undefined}
               onChange={(e) => handleChange(e.target.value)}
+              onFocus={handleFocus}
               style={fieldStyle}
             />
           )}
           <FloatingLabel htmlFor={id} label={label} floated={floated} error={error} t={t} textarea={isTextarea} />
-
           {isTextarea ? (
             value && (
               <div style={{ position: 'absolute', right: 8, top: 8 }}>
@@ -255,7 +273,6 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
             </FieldActions>
           )}
         </div>
-
         {isTextarea && maxLength != null && (
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
             <span style={{ fontSize: 11, color: value.length >= maxLength ? t.danger : t.placeholder }}>

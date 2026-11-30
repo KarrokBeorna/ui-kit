@@ -1,18 +1,24 @@
-// PhotoViewerModal.tsx - UI Kit
 // PhotoViewerModal.tsx — просмотр фотографий записи.
 //
+// ИЗМЕНЕНИЯ (Блок 4):
+//  • Интеграция useHistoryBackClose: аппаратная/браузерная кнопка «Назад»
+//    сначала закрывает полноэкранный просмотр, затем модалку.
+//  • Масштабирование в полноэкранном режиме:
+//    - двойной тап переключает 1× ↔ 2×;
+//    - щипок двумя пальцами плавно меняет масштаб (10%–400%);
+//    - кнопки − / % / + в панели внизу;
+//    - при масштабировании > 100% контейнер скроллится для панорамирования.
+//
+// Ранее:
 //  • центр — большое изображение (contain), клик по нему открывает
 //    ПОЛНОРАЗМЕРНЫЙ просмотр (оригинальное разрешение, скролл/панорама);
 //  • низ — карусель-лента миниатюр с переключением, счётчик и стрелки;
 //  • клавиатура: ←/→ — переключение, Escape — закрыть fullscreen/окно;
-//  • опциональное удаление (onDelete) — право проверяет вызывающая сторона.
-//
-// ИЗМЕНЕНИЕ: на мобильном кнопка удаления — компактная icon-only корзина
-// (без слова «Удалить»), во время удаления — спиннер. Десктоп не изменён.
-// Заголовок шапки обрезается многоточием и не выталкивает кнопки на узком экране.
+//  • опциональное удаление (onDelete) — право проверяет вызывающая сторона;
+//  • на мобильном кнопка удаления — компактная icon-only корзина.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Theme } from '../themes/theme';
-import { useBodyScrollLock, useStyleTag } from '../hooks';
+import { useBodyScrollLock, useStyleTag, useHistoryBackClose } from '../hooks';  // ← ДОБАВЛЕНО: useHistoryBackClose
 import { useResponsive } from '../context/AppContext';
 import { formatDateTime } from '../utils';
 import LoadingOverlay from './LoadingOverlay';
@@ -50,7 +56,7 @@ const PHOTO_CSS = `
 @media (prefers-reduced-motion: reduce) { .kbs-photo-spinner { animation-duration: 1.6s; } }
 `;
 
-/** Модалка просмотра фото: карусель миниатюр + большое изображение + fullscreen. */
+/** Модалка просмотра фото: карусель миниатюр + большое изображение + fullscreen с зумом. */
 export default function PhotoViewerModal({
   theme: t, isOpen, onClose, photos, initialIndex = 0,
   title = 'Фотографии', loading = false, onDelete,
@@ -63,7 +69,73 @@ export default function PhotoViewerModal({
   const stripRef = useRef<HTMLDivElement>(null);
   const activeThumbRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
+
   useBodyScrollLock(isOpen);
+
+  /* ── Кнопка «Назад»: сначала закрывает fullscreen, затем модалку ── */
+  const handleBack = useCallback(() => {
+    if (fullscreen) setFullscreen(false);
+    else onCloseRef.current();
+  }, [fullscreen]);
+
+  useHistoryBackClose(isOpen, handleBack);
+
+  /* ── Масштабирование в полноэкранном режиме ── */
+  const [zoom, setZoom] = useState(1);
+  const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
+  const [isPinching, setIsPinching] = useState(false);
+  const pinchRef = useRef<{ dist: number } | null>(null);
+  const lastTapRef = useRef(0);
+
+  // Сброс при закрытии/смене фото/выходе из полноэкранного режима.
+  useEffect(() => {
+    setZoom(1);
+    setImgSize(null);
+    setIsPinching(false);
+    pinchRef.current = null;
+    lastTapRef.current = 0;
+  }, [fullscreen, idx]);
+
+  const zoomIn = useCallback(() => setZoom((z) => Math.min(4, z * 1.25)), []);
+  const zoomOut = useCallback(() => setZoom((z) => Math.max(0.1, z / 1.25)), []);
+  const zoomReset = useCallback(() => setZoom(1), []);
+
+  const handleFsTouchStart = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchRef.current = { dist: Math.hypot(dx, dy) };
+      setIsPinching(true);
+    }
+  }, []);
+
+  const handleFsTouchMove = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      const scale = dist / pinchRef.current.dist;
+      setZoom((z) => Math.max(0.1, Math.min(4, z * scale)));
+      pinchRef.current = { dist };
+    }
+  }, []);
+
+  const handleFsTouchEnd = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length < 2) {
+      pinchRef.current = null;
+      setIsPinching(false);
+    }
+  }, []);
+
+  /** Тап по фото: двойной тап переключает масштаб 1× ↔ 2×. */
+  const handleFsClick = useCallback((e: React.MouseEvent) => {
+    e.stopPropagation();
+    const now = Date.now();
+    if (now - lastTapRef.current < 300) {
+      setZoom((z) => (z > 1 ? 1 : 2));
+    }
+    lastTapRef.current = now;
+  }, []);
 
   // Сброс при открытии / смене набора фото.
   useEffect(() => {
@@ -126,6 +198,13 @@ export default function PhotoViewerModal({
     ? [current.name, current.createdAt ? formatDateTime(current.createdAt) : null].filter(Boolean).join(' · ')
     : '';
 
+  const zoomBtnStyle: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    background: 'transparent', border: 'none', borderRadius: 8,
+    color: '#fff', cursor: 'pointer', userSelect: 'none',
+    touchAction: 'manipulation', lineHeight: 1,
+  };
+
   return (
     <div role="dialog" aria-modal="true" aria-label={title}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
@@ -156,7 +235,6 @@ export default function PhotoViewerModal({
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
             {onDelete && current && (
               isMobile ? (
-                /* Мобильный: только иконка корзины, без текста. */
                 <button type="button" onClick={handleDelete} disabled={deleting}
                   aria-label="Удалить фото" title="Удалить фото" aria-busy={deleting}
                   style={{
@@ -198,7 +276,6 @@ export default function PhotoViewerModal({
             </button>
           </div>
         </div>
-
         {/* Большое изображение */}
         <div style={{ flex: 1, minHeight: 0, position: 'relative', background: t.bg }}>
           {current ? (
@@ -236,7 +313,6 @@ export default function PhotoViewerModal({
           )}
           <LoadingOverlay visible={loading} theme={t} borderRadius={0} />
         </div>
-
         {/* Карусель миниатюр */}
         {count > 0 && (
           <div ref={stripRef} style={{
@@ -267,17 +343,62 @@ export default function PhotoViewerModal({
           </div>
         )}
       </div>
-
-      {/* Полноразмерный просмотр: оригинальное разрешение, скролл/панорама */}
+      {/* Полноразмерный просмотр: оригинальное разрешение + зум/панорама */}
       {fullscreen && current && (
         <div role="dialog" aria-modal="true" aria-label="Фото в полном размере"
           onClick={() => setFullscreen(false)}
+          onTouchStart={handleFsTouchStart}
+          onTouchMove={handleFsTouchMove}
+          onTouchEnd={handleFsTouchEnd}
           style={{
             position: 'fixed', inset: 0, zIndex: 1300, background: 'rgba(0,0,0,.92)',
-            overflow: 'auto', cursor: 'zoom-out', display: 'flex', padding: 24, boxSizing: 'border-box',
+            overflow: 'auto', cursor: zoom > 1 ? 'grab' : 'zoom-out',
+            display: 'flex', padding: 24, boxSizing: 'border-box',
+            touchAction: isPinching ? 'none' : 'auto',
           }}>
-          <img src={current.url} alt={current.name ?? 'Фото (оригинальный размер)'}
-            style={{ margin: 'auto', display: 'block', maxWidth: 'none', maxHeight: 'none' }} />
+          <img
+            key={current.id}
+            src={current.url}
+            alt={current.name ?? 'Фото (оригинальный размер)'}
+            onClick={handleFsClick}
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              setImgSize({ w: img.naturalWidth, h: img.naturalHeight });
+            }}
+            title="Двойной тап — приблизить/отдалить"
+            style={{
+              margin: 'auto', display: 'block',
+              maxWidth: 'none', maxHeight: 'none',
+              width: imgSize ? imgSize.w * zoom : undefined,
+              height: imgSize ? imgSize.h * zoom : undefined,
+              transition: isPinching ? 'none' : 'width 0.2s ease, height 0.2s ease',
+              touchAction: 'none',
+              WebkitTapHighlightColor: 'transparent',
+            }} />
+
+          {/* Панель управления зумом */}
+          <div onClick={(e) => e.stopPropagation()} style={{
+            position: 'fixed',
+            bottom: `calc(${isMobile ? 24 : 20}px + env(safe-area-inset-bottom, 0px))`,
+            left: '50%', transform: 'translateX(-50%)',
+            display: 'flex', alignItems: 'center', gap: 4,
+            background: 'rgba(255,255,255,.12)', borderRadius: 10, padding: 4,
+            backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
+            zIndex: 1301,
+          }}>
+            <button type="button" onClick={zoomOut}
+              aria-label="Уменьшить" title="Уменьшить"
+              style={{ ...zoomBtnStyle, width: 40, height: 40, fontSize: 20, fontWeight: 600 }}>−</button>
+            <button type="button" onClick={zoomReset}
+              aria-label="Исходный размер" title="Исходный размер"
+              style={{ ...zoomBtnStyle, minWidth: 64, height: 40, fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+              {Math.round(zoom * 100)}%
+            </button>
+            <button type="button" onClick={zoomIn}
+              aria-label="Увеличить" title="Увеличить"
+              style={{ ...zoomBtnStyle, width: 40, height: 40, fontSize: 20, fontWeight: 600 }}>+</button>
+          </div>
+
           <button type="button" aria-label="Закрыть полноэкранный просмотр"
             onClick={(e) => { e.stopPropagation(); setFullscreen(false); }}
             style={{

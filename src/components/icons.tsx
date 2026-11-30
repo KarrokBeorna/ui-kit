@@ -1,9 +1,7 @@
 // icons.tsx — SVG-иконки UI Kit.
 // Все иконки принимают s (размер, px), size (алиас s) и любые SVG-пропсы.
-// Предметные иконки всех проектов живут здесь (AGM, Rolis).
 //
-// ИЗМЕНЕНИЕ: добавлена IcoTrash — корзина для компактных кнопок удаления
-// (мобильная версия PhotoViewerModal и любые icon-only destructive-действия).
+// ДОБАВЛЕНО: IcoPin, IcoFullscreen, IcoExitFullscreen, IcoTrash.
 import React, { type SVGProps } from 'react';
 
 export type IconProps = Omit<SVGProps<SVGSVGElement>, 'size'> & {
@@ -112,6 +110,46 @@ export const IcoTrash = ({ s, size, ...p }: IconProps) => {
       <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
       <line x1="10" y1="11" x2="10" y2="17" />
       <line x1="14" y1="11" x2="14" y2="17" />
+    </svg>
+  );
+};
+
+/** Пин — закрепление/открепление панели. */
+export const IcoPin = ({ s, size, ...p }: IconProps) => {
+  const d = s ?? size ?? 14;
+  return (
+    <svg width={d} height={d} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
+      <path d="M12 17v5" />
+      <path d="M9 3h6l1 7 2 2H6l2-2 1-7z" />
+    </svg>
+  );
+};
+
+/** Полноэкранный режим. */
+export const IcoFullscreen = ({ s, size, ...p }: IconProps) => {
+  const d = s ?? size ?? 16;
+  return (
+    <svg width={d} height={d} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
+      <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+      <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+      <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+      <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+};
+
+/** Выход из полноэкранного режима. */
+export const IcoExitFullscreen = ({ s, size, ...p }: IconProps) => {
+  const d = s ?? size ?? 16;
+  return (
+    <svg width={d} height={d} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
+      <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+      <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+      <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+      <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
     </svg>
   );
 };
