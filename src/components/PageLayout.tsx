@@ -187,12 +187,12 @@ export function PageLayout<TUser extends NavUser = NavUser>({
         // Мобильный: отступ сверху под системную строку состояния, раз шапка скрыта
         paddingTop: hideMobileHeader
           ? `calc(env(safe-area-inset-top, 0px) + ${contentPadding})`
-          : undefined,
+          : '12px',
       }}>
         {showHeaderBlock && (
           <div className="kbs-page-head" style={{
             flexShrink: 0, display: 'flex', justifyContent: 'space-between',
-            alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8,
+            alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10,
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
               {/* Блок 2.1: бургер + логотип вместо полноценной шапки */}

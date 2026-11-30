@@ -222,19 +222,20 @@ export function Histogram({
     const fs = effectiveValuesFontSize;
     const approxTextWidth = text.length * fs * 0.6;
     const cx = barX + barW / 2, cy = barY + barH / 2;
+    // key убран из объекта — передаётся напрямую в каждом <text>
     const common = {
-      key, x: cx, y: cy + 1, textAnchor: 'middle' as const, dominantBaseline: 'central' as const,
+      x: cx, y: cy + 1, textAnchor: 'middle' as const, dominantBaseline: 'central' as const,
       fontWeight: 'bold' as const, pointerEvents: 'none' as const, style: { userSelect: 'none' as const },
     };
     if (barW >= approxTextWidth + 6 && barH >= fs + 4) {
-      return <text {...common} fill={theme.bgSurface} fontSize={Math.min(fs, barH * 0.8)}>{text}</text>;
+      return <text key={key} {...common} fill={theme.bgSurface} fontSize={Math.min(fs, barH * 0.8)}>{text}</text>;
     }
     if (barW >= 12 && barH >= 20) {
-      return <text {...common} fill={theme.text} stroke={theme.bgSurface} strokeWidth={2} paintOrder="stroke"
+      return <text key={key} {...common} fill={theme.text} stroke={theme.bgSurface} strokeWidth={2} paintOrder="stroke"
         fontSize={Math.min(fs, 11)} transform={`rotate(-45 ${cx} ${cy})`}>{text}</text>;
     }
     if (barW >= fs * 0.9 && barH >= approxTextWidth + 6) {
-      return <text {...common} fill={theme.text} stroke={theme.bgSurface} strokeWidth={2} paintOrder="stroke"
+      return <text key={key} {...common} fill={theme.text} stroke={theme.bgSurface} strokeWidth={2} paintOrder="stroke"
         fontSize={Math.min(fs, 11)} transform={`rotate(-90 ${cx} ${cy})`}>{text}</text>;
     }
     return null;
