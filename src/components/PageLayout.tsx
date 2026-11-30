@@ -121,7 +121,7 @@ const CreatorFooter = ({ siteName, theme, config }: { siteName: string; theme: T
         href={`mailto:${email}?subject=${encodeURIComponent(mailSubject)}`}
         title={`Написать письмо: ${email}`}
         style={{ color: 'inherit', textDecoration: 'none', cursor: 'pointer', borderBottom: '1px dotted transparent', touchAction: 'manipulation' }}>
-        {authorName}
+        <u>{authorName}</u>
       </a>
       {sep}<span>© {new Date().getFullYear()}</span>
     </footer>

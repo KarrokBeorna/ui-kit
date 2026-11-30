@@ -357,7 +357,7 @@ export function FilterBar({
           maxHeight: maxBodyHeight, overflow: open ? (isScrollable ? 'auto' : 'hidden') : 'hidden',
           overscrollBehavior: 'contain', transition: 'max-height 0.32s cubic-bezier(0.4,0,0.2,1)',
           WebkitOverflowScrolling: 'touch',
-          touchAction: 'pan-y',
+          touchAction: 'pan-y', borderRadius: 'inherit'
         }}
           onPointerDown={guardDown}
           onPointerMove={guardMove}
