@@ -306,7 +306,7 @@ export const ThemeSwitcher = memo(function ThemeSwitcher({
               position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
               flex: stretch ? 1 : undefined, gap: compact ? 0 : 6,
               // Блок 3: compact stretch padding уменьшен с '10px 0' до '6px 0'
-              padding: compact ? (stretch ? '6px 0' : '4px 7px') : '6px 16px',
+              padding: compact ? (stretch ? '0' : '4px 7px') : '6px 16px',
               minHeight: minH,
               border: 'none', borderRadius: 7, cursor: 'pointer', fontSize: 13, fontFamily: 'system-ui',
               whiteSpace: 'nowrap', userSelect: 'none', boxSizing: 'border-box', touchAction: 'manipulation',
@@ -1523,7 +1523,7 @@ export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: ()
                 display: 'flex', flexDirection: 'column', gap: 6,  // ← было gap: 8
               }}>
                 <div style={{ fontSize: 11, color: t.textMuted, textTransform: 'uppercase', letterSpacing: '0.07em' }}>Тема</div>
-                <ThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} compact stretch minButtonHeight={40} />
+                <ThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} compact stretch minButtonHeight={15} />
               </div>
             )}
             <div style={{ padding: 14, borderTop: `1px solid ${t.border}`, flexShrink: 0 }}>
