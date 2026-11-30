@@ -284,7 +284,6 @@ export default function PhotoViewerModal({
               {navBtn(1, 'Следующее фото')}
               <img key={current.id} src={current.url} alt={current.name ?? 'Фото'}
                 onClick={() => setFullscreen(true)}
-                title="Открыть в полном размере"
                 style={{
                   position: 'absolute', inset: 0, width: '100%', height: '100%',
                   objectFit: 'contain', display: 'block', cursor: 'zoom-in',
@@ -365,7 +364,6 @@ export default function PhotoViewerModal({
               const img = e.currentTarget;
               setImgSize({ w: img.naturalWidth, h: img.naturalHeight });
             }}
-            title="Двойной тап — приблизить/отдалить"
             style={{
               margin: 'auto', display: 'block',
               maxWidth: 'none', maxHeight: 'none',
@@ -387,15 +385,15 @@ export default function PhotoViewerModal({
             zIndex: 1301,
           }}>
             <button type="button" onClick={zoomOut}
-              aria-label="Уменьшить" title="Уменьшить"
+              aria-label="Уменьшить"
               style={{ ...zoomBtnStyle, width: 40, height: 40, fontSize: 20, fontWeight: 600 }}>−</button>
             <button type="button" onClick={zoomReset}
-              aria-label="Исходный размер" title="Исходный размер"
+              aria-label="Вернуть исходный размер" title="Вернуть исходный размер"
               style={{ ...zoomBtnStyle, minWidth: 64, height: 40, fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
               {Math.round(zoom * 100)}%
             </button>
             <button type="button" onClick={zoomIn}
-              aria-label="Увеличить" title="Увеличить"
+              aria-label="Увеличить"
               style={{ ...zoomBtnStyle, width: 40, height: 40, fontSize: 20, fontWeight: 600 }}>+</button>
           </div>
 

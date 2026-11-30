@@ -347,7 +347,7 @@ function ActionsCell<T>({ row, o }: { row: T; o: ActionsColumnOptions<T> }) {
     }
     if (onPhotos && show('photos')) {
       buttons.push(<Button key="photos" icon={photosIcon} variant="primary" outline size={size}
-        aria-label="Фотографии" title="Фотографии" onClick={() => onPhotos(row)} theme={theme} />);
+        aria-label="Фотографии" onClick={() => onPhotos(row)} theme={theme} />);
     }
     if (onLog && show('log')) {
       buttons.push(<Button key="log" icon={logIcon} variant="primary" outline size={size}
