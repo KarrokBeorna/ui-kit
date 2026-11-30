@@ -87,6 +87,16 @@ export default function PhotoViewerModal({
   const pinchRef = useRef<{ dist: number } | null>(null);
   const lastTapRef = useRef(0);
 
+  const fsViewportRef = useRef<HTMLDivElement>(null);
+  const panRef = useRef<{
+    x: number;
+    y: number;
+    left: number;
+    top: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressPhotoClickRef = useRef(false);
+
   // Сброс при закрытии/смене фото/выходе из полноэкранного режима.
   useEffect(() => {
     setZoom(1);
@@ -100,36 +110,111 @@ export default function PhotoViewerModal({
   const zoomOut = useCallback(() => setZoom((z) => Math.max(0.1, z / 1.25)), []);
   const zoomReset = useCallback(() => setZoom(1), []);
 
+  // Центрируем увеличенное фото при открытии fullscreen, загрузке размера,
+  // изменении zoom кнопками и после завершения pinch-жеста.
+  useEffect(() => {
+    if (!fullscreen || !imgSize || isPinching) return;
+
+    const raf = requestAnimationFrame(() => {
+      const el = fsViewportRef.current;
+      if (!el) return;
+
+      el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+      el.scrollTop = Math.max(0, (el.scrollHeight - el.clientHeight) / 2);
+    });
+
+    return () => cancelAnimationFrame(raf);
+  }, [fullscreen, imgSize?.w, imgSize?.h, zoom, isPinching]);
+
   const handleFsTouchStart = useCallback((e: React.TouchEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+
+    // Pinch-to-zoom двумя пальцами
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
+
       pinchRef.current = { dist: Math.hypot(dx, dy) };
+      panRef.current = null;
       setIsPinching(true);
+      return;
     }
-  }, []);
+
+    // Pan одним пальцем, когда фото увеличено
+    if (e.touches.length === 1 && zoom > 1) {
+      const el = fsViewportRef.current;
+      if (!el) return;
+
+      panRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        left: el.scrollLeft,
+        top: el.scrollTop,
+        moved: false,
+      };
+    }
+  }, [zoom]);
 
   const handleFsTouchMove = useCallback((e: React.TouchEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+
+    // Pinch-to-zoom
     if (e.touches.length === 2 && pinchRef.current) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
       const scale = dist / pinchRef.current.dist;
+
       setZoom((z) => Math.max(0.1, Math.min(4, z * scale)));
       pinchRef.current = { dist };
+      return;
     }
-  }, []);
+
+    // Pan одним пальцем
+    if (e.touches.length === 1 && panRef.current && zoom > 1) {
+      const el = fsViewportRef.current;
+      if (!el) return;
+
+      const dx = e.touches[0].clientX - panRef.current.x;
+      const dy = e.touches[0].clientY - panRef.current.y;
+
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
+        panRef.current.moved = true;
+      }
+
+      el.scrollLeft = panRef.current.left - dx;
+      el.scrollTop = panRef.current.top - dy;
+    }
+  }, [zoom]);
 
   const handleFsTouchEnd = useCallback((e: React.TouchEvent) => {
     if (e.touches.length < 2) {
       pinchRef.current = null;
       setIsPinching(false);
     }
+
+    if (panRef.current?.moved) {
+      // Чтобы после перетаскивания не сработал случайный double-tap/click.
+      suppressPhotoClickRef.current = true;
+      window.setTimeout(() => {
+        suppressPhotoClickRef.current = false;
+      }, 250);
+    }
+
+    if (e.touches.length === 0) {
+      panRef.current = null;
+    }
   }, []);
 
   /** Тап по фото: двойной тап переключает масштаб 1× ↔ 2×. */
   const handleFsClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
+
+    if (suppressPhotoClickRef.current) {
+      suppressPhotoClickRef.current = false;
+      return;
+    }
+
     const now = Date.now();
     if (now - lastTapRef.current < 300) {
       setZoom((z) => (z > 1 ? 1 : 2));
@@ -344,68 +429,197 @@ export default function PhotoViewerModal({
       </div>
       {/* Полноразмерный просмотр: оригинальное разрешение + зум/панорама */}
       {fullscreen && current && (
-        <div role="dialog" aria-modal="true" aria-label="Фото в полном размере"
+        <div
+          ref={fsViewportRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Фото в полном размере"
           onClick={() => setFullscreen(false)}
           onTouchStart={handleFsTouchStart}
           onTouchMove={handleFsTouchMove}
           onTouchEnd={handleFsTouchEnd}
           style={{
-            position: 'fixed', inset: 0, zIndex: 1300, background: 'rgba(0,0,0,.92)',
-            overflow: 'auto', cursor: zoom > 1 ? 'grab' : 'zoom-out',
-            display: 'flex', padding: 24, boxSizing: 'border-box',
-            touchAction: isPinching ? 'none' : 'auto',
-          }}>
-          <img
-            key={current.id}
-            src={current.url}
-            alt={current.name ?? 'Фото (оригинальный размер)'}
-            onClick={handleFsClick}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              setImgSize({ w: img.naturalWidth, h: img.naturalHeight });
-            }}
-            style={{
-              margin: 'auto', display: 'block',
-              maxWidth: 'none', maxHeight: 'none',
-              width: imgSize ? imgSize.w * zoom : undefined,
-              height: imgSize ? imgSize.h * zoom : undefined,
-              transition: isPinching ? 'none' : 'width 0.2s ease, height 0.2s ease',
-              touchAction: 'none',
-              WebkitTapHighlightColor: 'transparent',
-            }} />
-
-          {/* Панель управления зумом */}
-          <div onClick={(e) => e.stopPropagation()} style={{
             position: 'fixed',
-            bottom: `calc(${isMobile ? 24 : 20}px + env(safe-area-inset-bottom, 0px))`,
-            left: '50%', transform: 'translateX(-50%)',
-            display: 'flex', alignItems: 'center', gap: 4,
-            background: 'rgba(255,255,255,.12)', borderRadius: 10, padding: 4,
-            backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
-            zIndex: 1301,
-          }}>
-            <button type="button" onClick={zoomOut}
-              aria-label="Уменьшить"
-              style={{ ...zoomBtnStyle, width: 40, height: 40, fontSize: 20, fontWeight: 600 }}>−</button>
-            <button type="button" onClick={zoomReset}
-              aria-label="Вернуть исходный размер" title="Вернуть исходный размер"
-              style={{ ...zoomBtnStyle, minWidth: 64, height: 40, fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-              {Math.round(zoom * 100)}%
-            </button>
-            <button type="button" onClick={zoomIn}
-              aria-label="Увеличить"
-              style={{ ...zoomBtnStyle, width: 40, height: 40, fontSize: 20, fontWeight: 600 }}>+</button>
+            inset: 0,
+            zIndex: 1300,
+            background: 'rgba(0,0,0,.92)',
+            overflow: 'auto',
+            cursor: zoom > 1 ? 'grab' : 'zoom-out',
+            boxSizing: 'border-box',
+
+            // Важно: нативный touch-scroll отключён, панорамирование делаем сами.
+            touchAction: 'none',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+          }}
+        >
+          {/*
+            Canvas нужен, чтобы увеличенное изображение не прижималось к левому верхнему
+            углу flex-контейнера. Размер canvas = размер фото + padding.
+          */}
+          <div
+            style={{
+              width: imgSize ? imgSize.w * zoom + 48 : '100%',
+              height: imgSize ? imgSize.h * zoom + 48 : '100%',
+              minWidth: '100%',
+              minHeight: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 24,
+              boxSizing: 'border-box',
+            }}
+          >
+            <img
+              key={current.id}
+              src={current.url}
+              alt={current.name ?? 'Фото (оригинальный размер)'}
+              draggable={false}
+              onClick={handleFsClick}
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                setImgSize({ w: img.naturalWidth, h: img.naturalHeight });
+              }}
+              title="Двойной тап — приблизить/отдалить; один палец — перемещение"
+              style={{
+                display: 'block',
+                maxWidth: 'none',
+                maxHeight: 'none',
+                width: imgSize ? imgSize.w * zoom : undefined,
+                height: imgSize ? imgSize.h * zoom : undefined,
+                transition: isPinching ? 'none' : 'width 0.2s ease, height 0.2s ease',
+                touchAction: 'none',
+                userSelect: 'none',
+                WebkitUserSelect: 'none',
+                WebkitTapHighlightColor: 'transparent',
+              }}
+            />
           </div>
 
-          <button type="button" aria-label="Закрыть полноэкранный просмотр"
-            onClick={(e) => { e.stopPropagation(); setFullscreen(false); }}
+          {/* Панель управления зумом */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
             style={{
-              position: 'fixed', top: 'calc(16px + env(safe-area-inset-top, 0px))',
+              position: 'fixed',
+              bottom: `calc(${isMobile ? 24 : 20}px + env(safe-area-inset-bottom, 0px))`,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              background: 'rgba(255,255,255,.12)',
+              borderRadius: 10,
+              padding: 4,
+              backdropFilter: 'blur(8px)',
+              WebkitBackdropFilter: 'blur(8px)',
+              zIndex: 1301,
+            }}
+          >
+            <button
+              type="button"
+              onClick={zoomOut}
+              aria-label="Уменьшить"
+              title="Уменьшить"
+              style={{
+                width: 40,
+                height: 40,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'transparent',
+                border: 'none',
+                borderRadius: 8,
+                color: '#fff',
+                fontSize: 20,
+                fontWeight: 600,
+                cursor: 'pointer',
+                touchAction: 'manipulation',
+                userSelect: 'none',
+                lineHeight: 1,
+              }}
+            >
+              −
+            </button>
+
+            <button
+              type="button"
+              onClick={zoomReset}
+              aria-label="Исходный размер"
+              title="Исходный размер"
+              style={{
+                minWidth: 64,
+                height: 40,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'transparent',
+                border: 'none',
+                borderRadius: 8,
+                color: '#fff',
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: 'pointer',
+                touchAction: 'manipulation',
+                userSelect: 'none',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+
+            <button
+              type="button"
+              onClick={zoomIn}
+              aria-label="Увеличить"
+              title="Увеличить"
+              style={{
+                width: 40,
+                height: 40,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'transparent',
+                border: 'none',
+                borderRadius: 8,
+                color: '#fff',
+                fontSize: 20,
+                fontWeight: 600,
+                cursor: 'pointer',
+                touchAction: 'manipulation',
+                userSelect: 'none',
+                lineHeight: 1,
+              }}
+            >
+              +
+            </button>
+          </div>
+
+          <button
+            type="button"
+            aria-label="Закрыть полноэкранный просмотр"
+            onClick={(e) => {
+              e.stopPropagation();
+              setFullscreen(false);
+            }}
+            style={{
+              position: 'fixed',
+              top: 'calc(16px + env(safe-area-inset-top, 0px))',
               right: 'calc(16px + env(safe-area-inset-right, 0px))',
-              background: 'rgba(255,255,255,.15)', color: '#fff', border: 'none', borderRadius: 8,
-              padding: '8px 14px', minHeight: 40, fontSize: 14, fontFamily: 'inherit',
-              cursor: 'pointer', zIndex: 1301,
-            }}>
+              background: 'rgba(255,255,255,.15)',
+              color: '#fff',
+              border: 'none',
+              borderRadius: 8,
+              padding: '8px 14px',
+              minHeight: 40,
+              fontSize: 14,
+              fontFamily: 'inherit',
+              cursor: 'pointer',
+              zIndex: 1301,
+            }}
+          >
             Закрыть ✕
           </button>
         </div>
