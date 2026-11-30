@@ -120,8 +120,8 @@ const CreatorFooter = ({ siteName, theme, config }: { siteName: string; theme: T
       <a className="kbs-footer-link"
         href={`mailto:${email}?subject=${encodeURIComponent(mailSubject)}`}
         title={`Написать письмо: ${email}`}
-        style={{ color: 'inherit', textDecoration: 'none', cursor: 'pointer', borderBottom: '1px dotted transparent', touchAction: 'manipulation' }}>
-        <u>{authorName}</u>
+        style={{ color: 'inherit', fontWeight: 500, textDecoration: 'none', cursor: 'pointer', borderBottom: '1px dotted transparent', touchAction: 'manipulation' }}>
+        {authorName}
       </a>
       {sep}<span>© {new Date().getFullYear()}</span>
     </footer>
