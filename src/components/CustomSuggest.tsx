@@ -1,8 +1,13 @@
+// CustomSuggest.tsx - UI Kit
 // CustomSuggest.tsx — поле «поиск с подсказками»: произвольные элементы, свой рендер опции,
 // клавиатура, портал. Заменяет самописные саджесты в проектах.
 //
-// ИЗМЕНЕНИЕ (Блок 1): интеграция useScrollGuard — при тач-скролле по полю
-// не открывается список подсказок и не возникает ложный фокус.
+// ИЗМЕНЕНИЯ:
+//  • Escape закрывает только список подсказок и не всплывает до модалки
+//    (stopPropagation лишь когда список виден). Пустое поле пропускает
+//    Escape дальше — окно закрывается как ожидается.
+//  • (Блок 1) Интеграция useScrollGuard — при тач-скролле по полю
+//    не открывается список подсказок и не возникает ложный фокус.
 import React, { useId, useLayoutEffect, useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../themes/theme';
@@ -65,6 +70,7 @@ export default function CustomSuggest<T>({
     for (const it of items) { if (filter(it, query)) { out.push(it); if (out.length >= maxItems) break; } }
     return out;
   }, [items, query, filter, maxItems]);
+
   const show = open && !!query && !disabled;
   const floated = focused || value.length > 0;
 
@@ -113,7 +119,15 @@ export default function CustomSuggest<T>({
   const pick = (item: T) => { onSelect(item); onChange(''); setOpen(false); setFocused(false); inputRef.current?.blur(); };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') { setOpen(false); return; }
+    if (e.key === 'Escape') {
+      // Открытый список закрываем сами; закрытый — отдаём Escape модалке.
+      if (show) {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+      return;
+    }
     if (!show || !filtered.length) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); setHi((h) => (h + 1) % filtered.length); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => (h - 1 + filtered.length) % filtered.length); }

@@ -1,24 +1,23 @@
+// PhotoViewerModal.tsx - UI Kit
 // PhotoViewerModal.tsx — просмотр фотографий записи.
 //
-// ИЗМЕНЕНИЯ (Блок 4):
-//  • Интеграция useHistoryBackClose: аппаратная/браузерная кнопка «Назад»
-//    сначала закрывает полноэкранный просмотр, затем модалку.
-//  • Масштабирование в полноэкранном режиме:
-//    - двойной тап переключает 1× ↔ 2×;
-//    - щипок двумя пальцами плавно меняет масштаб (10%–400%);
-//    - кнопки − / % / + в панели внизу;
-//    - при масштабировании > 100% контейнер скроллится для панорамирования.
+// ИЗМЕНЕНИЯ:
+//  • Панорамирование работает при ЛЮБОМ масштабе, как только изображение
+//    не помещается в экран (раньше — только при zoom > 1, из-за чего
+//    оригинал 4000px на телефоне нельзя было сдвинуть с места).
+//  • Добавлено перетаскивание мышью; после драга клик не закрывает просмотр.
+//  • Слой участвует в общем стеке оверлеев (useOverlayLayer): data-modal,
+//    z-index по порядку открытия, Escape/стрелки только когда окно верхнее —
+//    confirm-диалог поверх просмотра больше не закрывает сам просмотр.
+//  • Индекс клампится при уменьшении списка (после удаления фото).
 //
 // Ранее:
-//  • центр — большое изображение (contain), клик по нему открывает
-//    ПОЛНОРАЗМЕРНЫЙ просмотр (оригинальное разрешение, скролл/панорама);
-//  • низ — карусель-лента миниатюр с переключением, счётчик и стрелки;
-//  • клавиатура: ←/→ — переключение, Escape — закрыть fullscreen/окно;
-//  • опциональное удаление (onDelete) — право проверяет вызывающая сторона;
-//  • на мобильном кнопка удаления — компактная icon-only корзина.
+//  • useHistoryBackClose — «Назад» сначала закрывает fullscreen, затем окно;
+//  • двойной тап 1× ↔ 2×, щипок 10%–400%, кнопки − / % / +;
+//  • карусель миниатюр, счётчик, стрелки, ←/→, icon-only корзина на мобильном.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Theme } from '../themes/theme';
-import { useBodyScrollLock, useStyleTag, useHistoryBackClose } from '../hooks';  // ← ДОБАВЛЕНО: useHistoryBackClose
+import { useBodyScrollLock, useStyleTag, useHistoryBackClose, useOverlayLayer } from '../hooks';
 import { useResponsive } from '../context/AppContext';
 import { formatDateTime } from '../utils';
 import LoadingOverlay from './LoadingOverlay';
@@ -70,6 +69,9 @@ export default function PhotoViewerModal({
   const activeThumbRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
 
+  /* ── Общий стек оверлеев ── */
+  const { zIndex, isTopmost } = useOverlayLayer(isOpen);
+
   useBodyScrollLock(isOpen);
 
   /* ── Кнопка «Назад»: сначала закрывает fullscreen, затем модалку ── */
@@ -77,32 +79,36 @@ export default function PhotoViewerModal({
     if (fullscreen) setFullscreen(false);
     else onCloseRef.current();
   }, [fullscreen]);
-
   useHistoryBackClose(isOpen, handleBack);
 
-  /* ── Масштабирование в полноэкранном режиме ── */
+  /* ── Масштабирование и панорамирование ── */
   const [zoom, setZoom] = useState(1);
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
   const [isPinching, setIsPinching] = useState(false);
+  const [pannable, setPannable] = useState(false);
   const pinchRef = useRef<{ dist: number } | null>(null);
   const lastTapRef = useRef(0);
-
   const fsViewportRef = useRef<HTMLDivElement>(null);
-  const panRef = useRef<{
-    x: number;
-    y: number;
-    left: number;
-    top: number;
-    moved: boolean;
-  } | null>(null);
+  const panRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const mousePanRef = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
   const suppressPhotoClickRef = useRef(false);
+  const suppressCloseRef = useRef(false);
+
+  /** Есть ли что панорамировать: контент больше видимой области. */
+  const hasOverflow = useCallback((): boolean => {
+    const el = fsViewportRef.current;
+    return !!el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+  }, []);
 
   // Сброс при закрытии/смене фото/выходе из полноэкранного режима.
   useEffect(() => {
     setZoom(1);
     setImgSize(null);
     setIsPinching(false);
+    setPannable(false);
     pinchRef.current = null;
+    panRef.current = null;
+    mousePanRef.current = null;
     lastTapRef.current = 0;
   }, [fullscreen, idx]);
 
@@ -110,115 +116,131 @@ export default function PhotoViewerModal({
   const zoomOut = useCallback(() => setZoom((z) => Math.max(0.1, z / 1.25)), []);
   const zoomReset = useCallback(() => setZoom(1), []);
 
-  // Центрируем увеличенное фото при открытии fullscreen, загрузке размера,
-  // изменении zoom кнопками и после завершения pinch-жеста.
+  // Центрируем фото при открытии fullscreen, загрузке размера и смене масштаба.
   useEffect(() => {
     if (!fullscreen || !imgSize || isPinching) return;
-
     const raf = requestAnimationFrame(() => {
       const el = fsViewportRef.current;
       if (!el) return;
-
       el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
       el.scrollTop = Math.max(0, (el.scrollHeight - el.clientHeight) / 2);
+      setPannable(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
     });
-
     return () => cancelAnimationFrame(raf);
   }, [fullscreen, imgSize?.w, imgSize?.h, zoom, isPinching]);
 
+  // Курсор и подсказка зависят от реальной возможности сдвинуть изображение.
+  useEffect(() => {
+    if (!fullscreen) { setPannable(false); return; }
+    const el = fsViewportRef.current;
+    if (!el) return;
+    const check = () => setPannable(el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', check);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', check); };
+  }, [fullscreen, zoom, imgSize?.w, imgSize?.h]);
+
   const handleFsTouchStart = useCallback((e: React.TouchEvent) => {
     if ((e.target as HTMLElement).closest('button')) return;
-
-    // Pinch-to-zoom двумя пальцами
     if (e.touches.length === 2) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
-
       pinchRef.current = { dist: Math.hypot(dx, dy) };
       panRef.current = null;
       setIsPinching(true);
       return;
     }
-
-    // Pan одним пальцем, когда фото увеличено
-    if (e.touches.length === 1 && zoom > 1) {
+    // Панорама одним пальцем — при любом zoom, если контент не помещается.
+    if (e.touches.length === 1 && hasOverflow()) {
       const el = fsViewportRef.current;
       if (!el) return;
-
       panRef.current = {
-        x: e.touches[0].clientX,
-        y: e.touches[0].clientY,
-        left: el.scrollLeft,
-        top: el.scrollTop,
-        moved: false,
+        x: e.touches[0].clientX, y: e.touches[0].clientY,
+        left: el.scrollLeft, top: el.scrollTop, moved: false,
       };
     }
-  }, [zoom]);
+  }, [hasOverflow]);
 
   const handleFsTouchMove = useCallback((e: React.TouchEvent) => {
     if ((e.target as HTMLElement).closest('button')) return;
-
-    // Pinch-to-zoom
     if (e.touches.length === 2 && pinchRef.current) {
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const dist = Math.hypot(dx, dy);
       const scale = dist / pinchRef.current.dist;
-
       setZoom((z) => Math.max(0.1, Math.min(4, z * scale)));
       pinchRef.current = { dist };
       return;
     }
-
-    // Pan одним пальцем
-    if (e.touches.length === 1 && panRef.current && zoom > 1) {
+    if (e.touches.length === 1 && panRef.current) {
       const el = fsViewportRef.current;
       if (!el) return;
-
       const dx = e.touches[0].clientX - panRef.current.x;
       const dy = e.touches[0].clientY - panRef.current.y;
-
-      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
-        panRef.current.moved = true;
-      }
-
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) panRef.current.moved = true;
       el.scrollLeft = panRef.current.left - dx;
       el.scrollTop = panRef.current.top - dy;
     }
-  }, [zoom]);
+  }, []);
 
   const handleFsTouchEnd = useCallback((e: React.TouchEvent) => {
-    if (e.touches.length < 2) {
-      pinchRef.current = null;
-      setIsPinching(false);
-    }
-
+    if (e.touches.length < 2) { pinchRef.current = null; setIsPinching(false); }
     if (panRef.current?.moved) {
-      // Чтобы после перетаскивания не сработал случайный double-tap/click.
       suppressPhotoClickRef.current = true;
+      suppressCloseRef.current = true;
       window.setTimeout(() => {
         suppressPhotoClickRef.current = false;
+        suppressCloseRef.current = false;
       }, 250);
     }
+    if (e.touches.length === 0) panRef.current = null;
+  }, []);
 
-    if (e.touches.length === 0) {
-      panRef.current = null;
+  /* ── Панорамирование мышью ── */
+  const handleFsPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (!hasOverflow()) return;
+    const el = fsViewportRef.current;
+    if (!el) return;
+    mousePanRef.current = {
+      x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false,
+    };
+    try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }, [hasOverflow]);
+
+  const handleFsPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const p = mousePanRef.current;
+    if (!p) return;
+    const el = fsViewportRef.current;
+    if (!el) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) p.moved = true;
+    el.scrollLeft = p.left - dx;
+    el.scrollTop = p.top - dy;
+  }, []);
+
+  const handleFsPointerUp = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    const p = mousePanRef.current;
+    mousePanRef.current = null;
+    try { fsViewportRef.current?.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    if (p?.moved) {
+      suppressPhotoClickRef.current = true;
+      suppressCloseRef.current = true;
+      window.setTimeout(() => {
+        suppressPhotoClickRef.current = false;
+        suppressCloseRef.current = false;
+      }, 0);
     }
   }, []);
 
   /** Тап по фото: двойной тап переключает масштаб 1× ↔ 2×. */
   const handleFsClick = useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
-
-    if (suppressPhotoClickRef.current) {
-      suppressPhotoClickRef.current = false;
-      return;
-    }
-
+    if (suppressPhotoClickRef.current) { suppressPhotoClickRef.current = false; return; }
     const now = Date.now();
-    if (now - lastTapRef.current < 300) {
-      setZoom((z) => (z > 1 ? 1 : 2));
-    }
+    if (now - lastTapRef.current < 300) setZoom((z) => (z > 1 ? 1 : 2));
     lastTapRef.current = now;
   }, []);
 
@@ -229,16 +251,23 @@ export default function PhotoViewerModal({
   }, [isOpen, initialIndex, photos.length]);
 
   const count = photos.length;
+
+  // После удаления фото индекс не должен выходить за границы.
+  useEffect(() => {
+    setIdx((i) => (count === 0 ? 0 : Math.min(Math.max(0, i), count - 1)));
+  }, [count]);
+
   const current = count > 0 ? photos[Math.min(idx, count - 1)] : null;
 
   const go = useCallback((dir: -1 | 1) => {
     setIdx((i) => (count > 0 ? (i + dir + count) % count : 0));
   }, [count]);
 
-  // Клавиатура: Escape закрывает сначала fullscreen, затем окно.
+  // Клавиатура: только когда просмотр — верхний оверлей.
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
+      if (!isTopmost()) return;
       if (e.key === 'Escape') {
         e.stopPropagation();
         if (fullscreen) setFullscreen(false); else onCloseRef.current();
@@ -250,9 +279,8 @@ export default function PhotoViewerModal({
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [isOpen, fullscreen, go]);
+  }, [isOpen, fullscreen, go, isTopmost]);
 
-  // Активная миниатюра всегда в зоне видимости ленты.
   useEffect(() => {
     activeThumbRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
   }, [idx, isOpen]);
@@ -284,17 +312,17 @@ export default function PhotoViewerModal({
     : '';
 
   const zoomBtnStyle: React.CSSProperties = {
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
+    height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center',
     background: 'transparent', border: 'none', borderRadius: 8,
     color: '#fff', cursor: 'pointer', userSelect: 'none',
-    touchAction: 'manipulation', lineHeight: 1,
+    touchAction: 'manipulation', lineHeight: 1, fontWeight: 600,
   };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label={title}
+    <div role="dialog" aria-modal="true" aria-label={title} data-modal="true"
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
       style={{
-        position: 'fixed', inset: 0, zIndex: 1000,
+        position: 'fixed', inset: 0, zIndex,
         background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(4px)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         animation: 'modalFadeIn 0.2s ease',
@@ -314,9 +342,13 @@ export default function PhotoViewerModal({
             fontSize: 16, fontWeight: 600, color: t.text,
             flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
           }}>{title}</span>
+
           {count > 0 && (
-            <span style={{ fontSize: 13, color: t.textMuted, flexShrink: 0 }}>{Math.min(idx, count - 1) + 1} / {count}</span>
+            <span style={{ fontSize: 13, color: t.textMuted, flexShrink: 0 }}>
+              {Math.min(idx, count - 1) + 1} / {count}
+            </span>
           )}
+
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
             {onDelete && current && (
               isMobile ? (
@@ -361,6 +393,7 @@ export default function PhotoViewerModal({
             </button>
           </div>
         </div>
+
         {/* Большое изображение */}
         <div style={{ flex: 1, minHeight: 0, position: 'relative', background: t.bg }}>
           {current ? (
@@ -397,6 +430,7 @@ export default function PhotoViewerModal({
           )}
           <LoadingOverlay visible={loading} theme={t} borderRadius={0} />
         </div>
+
         {/* Карусель миниатюр */}
         {count > 0 && (
           <div ref={stripRef} style={{
@@ -427,6 +461,7 @@ export default function PhotoViewerModal({
           </div>
         )}
       </div>
+
       {/* Полноразмерный просмотр: оригинальное разрешение + зум/панорама */}
       {fullscreen && current && (
         <div
@@ -434,29 +469,29 @@ export default function PhotoViewerModal({
           role="dialog"
           aria-modal="true"
           aria-label="Фото в полном размере"
-          onClick={() => setFullscreen(false)}
+          data-modal="true"
+          onClick={() => { if (!suppressCloseRef.current) setFullscreen(false); }}
           onTouchStart={handleFsTouchStart}
           onTouchMove={handleFsTouchMove}
           onTouchEnd={handleFsTouchEnd}
+          onPointerDown={handleFsPointerDown}
+          onPointerMove={handleFsPointerMove}
+          onPointerUp={handleFsPointerUp}
+          onPointerCancel={handleFsPointerUp}
           style={{
             position: 'fixed',
             inset: 0,
-            zIndex: 1300,
+            zIndex: 5,
             background: 'rgba(0,0,0,.92)',
             overflow: 'auto',
-            cursor: zoom > 1 ? 'grab' : 'zoom-out',
+            cursor: pannable ? 'grab' : 'zoom-out',
             boxSizing: 'border-box',
-
-            // Важно: нативный touch-scroll отключён, панорамирование делаем сами.
+            // Нативный touch-scroll отключён — панорамируем сами при любом zoom.
             touchAction: 'none',
             overscrollBehavior: 'contain',
             WebkitOverflowScrolling: 'touch',
           }}
         >
-          {/*
-            Canvas нужен, чтобы увеличенное изображение не прижималось к левому верхнему
-            углу flex-контейнера. Размер canvas = размер фото + padding.
-          */}
           <div
             style={{
               width: imgSize ? imgSize.w * zoom + 48 : '100%',
@@ -480,7 +515,9 @@ export default function PhotoViewerModal({
                 const img = e.currentTarget;
                 setImgSize({ w: img.naturalWidth, h: img.naturalHeight });
               }}
-              title="Двойной тап — приблизить/отдалить; один палец — перемещение"
+              title={pannable
+                ? 'Перетаскивайте, чтобы двигать; двойной тап — приблизить/отдалить'
+                : 'Двойной тап — приблизить/отдалить'}
               style={{
                 display: 'block',
                 maxWidth: 'none',
@@ -492,6 +529,7 @@ export default function PhotoViewerModal({
                 userSelect: 'none',
                 WebkitUserSelect: 'none',
                 WebkitTapHighlightColor: 'transparent',
+                cursor: pannable ? 'grab' : 'inherit',
               }}
             />
           </div>
@@ -502,6 +540,7 @@ export default function PhotoViewerModal({
             onTouchStart={(e) => e.stopPropagation()}
             onTouchMove={(e) => e.stopPropagation()}
             onTouchEnd={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
             style={{
               position: 'fixed',
               bottom: `calc(${isMobile ? 24 : 20}px + env(safe-area-inset-bottom, 0px))`,
@@ -515,95 +554,23 @@ export default function PhotoViewerModal({
               padding: 4,
               backdropFilter: 'blur(8px)',
               WebkitBackdropFilter: 'blur(8px)',
-              zIndex: 1301,
+              zIndex: 6,
             }}
           >
-            <button
-              type="button"
-              onClick={zoomOut}
-              aria-label="Уменьшить"
-              title="Уменьшить"
-              style={{
-                width: 40,
-                height: 40,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: 'transparent',
-                border: 'none',
-                borderRadius: 8,
-                color: '#fff',
-                fontSize: 20,
-                fontWeight: 600,
-                cursor: 'pointer',
-                touchAction: 'manipulation',
-                userSelect: 'none',
-                lineHeight: 1,
-              }}
-            >
-              −
-            </button>
-
-            <button
-              type="button"
-              onClick={zoomReset}
-              aria-label="Исходный размер"
-              title="Исходный размер"
-              style={{
-                minWidth: 64,
-                height: 40,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: 'transparent',
-                border: 'none',
-                borderRadius: 8,
-                color: '#fff',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: 'pointer',
-                touchAction: 'manipulation',
-                userSelect: 'none',
-                fontVariantNumeric: 'tabular-nums',
-              }}
-            >
+            <button type="button" onClick={zoomOut} aria-label="Уменьшить" title="Уменьшить"
+              style={{ ...zoomBtnStyle, width: 40, fontSize: 20 }}>−</button>
+            <button type="button" onClick={zoomReset} aria-label="Исходный размер" title="Исходный размер"
+              style={{ ...zoomBtnStyle, minWidth: 64, fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
               {Math.round(zoom * 100)}%
             </button>
-
-            <button
-              type="button"
-              onClick={zoomIn}
-              aria-label="Увеличить"
-              title="Увеличить"
-              style={{
-                width: 40,
-                height: 40,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: 'transparent',
-                border: 'none',
-                borderRadius: 8,
-                color: '#fff',
-                fontSize: 20,
-                fontWeight: 600,
-                cursor: 'pointer',
-                touchAction: 'manipulation',
-                userSelect: 'none',
-                lineHeight: 1,
-              }}
-            >
-              +
-            </button>
+            <button type="button" onClick={zoomIn} aria-label="Увеличить" title="Увеличить"
+              style={{ ...zoomBtnStyle, width: 40, fontSize: 20 }}>+</button>
           </div>
 
           <button
             type="button"
             aria-label="Закрыть полноэкранный просмотр"
-            onClick={(e) => {
-              e.stopPropagation();
-              setFullscreen(false);
-            }}
+            onClick={(e) => { e.stopPropagation(); setFullscreen(false); }}
             style={{
               position: 'fixed',
               top: 'calc(16px + env(safe-area-inset-top, 0px))',
@@ -617,7 +584,7 @@ export default function PhotoViewerModal({
               fontSize: 14,
               fontFamily: 'inherit',
               cursor: 'pointer',
-              zIndex: 1301,
+              zIndex: 6,
             }}
           >
             Закрыть ✕

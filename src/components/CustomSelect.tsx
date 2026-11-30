@@ -1,6 +1,10 @@
+// CustomSelect.tsx - UI Kit
 // CustomSelect.tsx — единый селект с поиском (single / multiple).
 //
 // ИЗМЕНЕНИЯ:
+//  • Escape закрывает только дропдаун и НЕ всплывает до модалки:
+//    stopPropagation вызывается лишь когда список открыт. Закрытый селект
+//    пропускает Escape дальше — окно закрывается как ожидается.
 //  • (Блок 1) Интеграция useScrollGuard — при тач-скролле по полю
 //    дропдаун не открывается. На таче preventDefault отложен до pointerup,
 //    чтобы браузер мог начать нативный скролл.
@@ -70,6 +74,7 @@ function useDropdownPosition(
   const [style, setStyle] = useState<React.CSSProperties>({
     position: 'fixed', top: 0, left: 0, width: 0, zIndex: 9999, visibility: 'hidden',
   });
+
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!open || !input) return;
@@ -98,6 +103,7 @@ function useDropdownPosition(
     const stop = watchLayout(input, update);
     return () => { cancelAnimationFrame(raf); stop(); };
   }, [open, inputRef, dropdownRef]);
+
   return style;
 }
 
@@ -190,7 +196,17 @@ export default function CustomSelect(props: CustomSelectProps) {
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (disabled) return;
-    if (e.key === 'Escape') { close(); return; }
+    if (e.key === 'Escape') {
+      // Открытый список закрываем сами и не отдаём Escape модалке.
+      // Закрытый селект пропускает событие — окно закроется как обычно.
+      if (open) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+        inputRef.current?.blur();
+      }
+      return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (!open) { openDropdown(); return; }

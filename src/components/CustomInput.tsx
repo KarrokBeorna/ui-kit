@@ -1,8 +1,18 @@
+// CustomInput.tsx - UI Kit
 // CustomInput.tsx — единое текстовое поле. Объединяет TextInput, NumberInput,
 // PasswordInput, DateTimePicker и Textarea через проп type.
 //
-// ИЗМЕНЕНИЕ (Блок 1): интеграция useScrollGuard — при тач-скролле по полю
-// не возникает ложный фокус.
+// ИЗМЕНЕНИЯ (числовое поле):
+//  • Промежуточные '-', '.', '-.' и '1.' живут в локальном черновике и НЕ
+//    уходят в onChange — потребитель больше не получает Number('-') = NaN.
+//  • Запятая принимается как десятичный разделитель (русская клавиатура
+//    с inputMode="decimal" даёт именно её) и нормализуется в точку.
+//  • min/max применяются не только степперами, но и при ручном вводе —
+//    значение клампится на blur; пустой/невалидный черновик даёт ''.
+//  • Черновик синхронизируется со степперами и сбрасывается при очистке.
+//
+// Ранее: интеграция useScrollGuard — при тач-скролле по полю не возникает
+// ложный фокус.
 import React, { forwardRef, useId, useRef, useState, type ForwardedRef } from 'react';
 import { colorScheme, type Theme } from '../themes/theme';
 import { useStyleTag, useScrollGuard } from '../hooks';
@@ -23,7 +33,7 @@ export interface CustomInputProps {
   theme: Theme;
   /** Текущее значение (controlled). date: 'YYYY-MM-DD', time: 'HH:mm', datetime: 'YYYY-MM-DDTHH:mm'. */
   value: string;
-  /** Колбэк изменения значения. */
+  /** Колбэк изменения значения. Для number приходит '' или строка с точкой. */
   onChange: (value: string) => void;
   /** Внешняя ошибка. Для email/tel добавляется внутренняя валидация после blur. */
   error?: string;
@@ -37,9 +47,9 @@ export interface CustomInputProps {
   autoComplete?: string;
   /** number: разрешить дробные значения. @default true */
   allowDecimal?: boolean;
-  /** number: минимум для степперов и клампа. */
+  /** number: минимум для степперов и клампа при ручном вводе. */
   min?: number;
-  /** number: максимум для степперов и клампа. */
+  /** number: максимум для степперов и клампа при ручном вводе. */
   max?: number;
   /** number: шаг степперов. @default 0.1 (дробные) или 1 */
   step?: number;
@@ -55,6 +65,9 @@ const DTP_CSS = `
 `;
 
 const sanitizeTel = (raw: string) => raw.replace(/[^\d+\-()\s]/g, '');
+
+/** Черновик числа: '-', '.', '-.' — незавершённый ввод, наружу не отдаём. */
+const isPartialNumber = (s: string) => s === '-' || s === '.' || s === '-.';
 
 function validateOnBlur(value: string, type: CustomInputType): string {
   if (!value) return '';
@@ -106,8 +119,11 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
     const [focused, setFocused] = useState(false);
     const [touched, setTouched] = useState(false);
     const [visible, setVisible] = useState(false);
+    /** Черновик числового поля: что видит пользователь, пока печатает. */
+    const [numDraft, setNumDraft] = useState<string | null>(null);
     const id = useId();
     const innerRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+
     useStyleTag('kbs-dtp-css', DTP_CSS);
 
     /* ── ScrollGuard: защита от ложного фокуса при тач-скролле ── */
@@ -117,7 +133,10 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
     const isPassword = type === 'password';
     const isNumber = type === 'number';
     const isDateLike = type === 'date' || type === 'time' || type === 'datetime';
-    const floated = focused || String(value).length > 0;
+
+    const shownValue = isNumber ? (numDraft ?? value) : value;
+    const hasValue = shownValue.length > 0;
+    const floated = focused || hasValue;
     const error = externalError || (touched ? validateOnBlur(value, type) : '');
 
     const setRefs = (node: HTMLInputElement | HTMLTextAreaElement | null) => {
@@ -126,27 +145,45 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
       else if (ref) (ref as { current: HTMLInputElement | HTMLTextAreaElement | null }).current = node;
     };
 
+    const clampNumber = (n: number): number => {
+      let out = n;
+      if (min !== undefined) out = Math.max(min, out);
+      if (max !== undefined) out = Math.min(max, out);
+      return Math.round(out * 1e10) / 1e10;
+    };
+
     const handleChange = (raw: string) => {
       if (disabled) return;
       if (type === 'tel') { onChange(sanitizeTel(raw)); return; }
       if (isNumber) {
-        if (raw === '' || raw === '-') { onChange(raw); return; }
+        const normalized = raw.replace(',', '.');
         const pattern = allowDecimal ? /^-?\d*\.?\d*$/ : /^-?\d*$/;
-        if (pattern.test(raw)) onChange(raw);
+        if (!pattern.test(normalized)) return;
+        setNumDraft(normalized);
+        if (normalized === '') { onChange(''); return; }
+        if (isPartialNumber(normalized)) return;   // незавершённый ввод — только черновик
+        const n = Number(normalized);
+        if (!Number.isFinite(n)) return;
+        onChange(normalized);
         return;
       }
       onChange(raw);
     };
 
-    const handleClear = () => { if (!disabled) { onChange(''); setTouched(false); } };
+    const handleClear = () => {
+      if (disabled) return;
+      setNumDraft(null);
+      onChange('');
+      setTouched(false);
+    };
 
     const stepBy = (dir: 1 | -1) => {
       if (disabled) return;
-      const cur = parseFloat(value) || 0;
+      const source = isNumber ? shownValue : value;
+      const cur = parseFloat(source) || 0;
       const inc = step ?? (allowDecimal ? 0.1 : 1);
-      let next = Math.round((cur + dir * inc) * 1e10) / 1e10;
-      if (min !== undefined) next = Math.max(min, next);
-      if (max !== undefined) next = Math.min(max, next);
+      const next = clampNumber(cur + dir * inc);
+      setNumDraft(focused ? String(next) : null);
       onChange(String(next));
     };
 
@@ -161,22 +198,39 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
       if (disabled) return;
       // ScrollGuard: если жест распознан как скролл — не фокусируем
       if (isScrolling()) return;
+      if (isNumber) setNumDraft(value);
       setFocused(true);
     };
 
-    const padRight = isTextarea ? 40 : isNumber ? 80 : isPassword ? (value ? 76 : 46) : isDateLike ? (value ? 70 : 46) : 40;
+    const handleBlur = () => {
+      setFocused(false);
+      setTouched(true);
+      if (!isNumber) return;
+      const draft = numDraft;
+      setNumDraft(null);
+      if (draft === null) return;
+      const trimmed = draft.trim();
+      if (trimmed === '' || isPartialNumber(trimmed)) { onChange(''); return; }
+      const n = Number(trimmed);
+      if (!Number.isFinite(n)) { onChange(''); return; }
+      onChange(String(clampNumber(n)));
+    };
+
+    const padRight = isTextarea ? 40 : isNumber ? 80 : isPassword ? (hasValue ? 76 : 46) : isDateLike ? (hasValue ? 70 : 46) : 40;
+
     const nativeType =
       type === 'datetime' ? 'datetime-local'
         : isDateLike ? type
           : isPassword ? (visible ? 'text' : 'password')
             : type === 'tel' || isNumber ? 'text'
               : type;
+
     const inputMode = type === 'tel' ? 'tel' : isNumber ? (allowDecimal ? 'decimal' : 'numeric') : undefined;
     const PickerIcon = type === 'date' ? CalendarIcon : type === 'time' ? ClockIcon : DateTimeIcon;
 
     const sharedProps = {
-      id, value, disabled, autoFocus, placeholder: '',
-      onBlur: () => { setFocused(false); setTouched(true); },
+      id, value: shownValue, disabled, autoFocus, placeholder: '',
+      onBlur: handleBlur,
       autoComplete: isPassword ? (autoComplete ?? 'new-password') : 'off',
     };
 
@@ -186,9 +240,10 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
         padding: isTextarea ? '22px 40px 10px 16px' : `18px ${padRight}px 8px 16px`,
       }),
       ...(isTextarea ? { height: 'auto', minHeight: 80, resize: 'vertical' as const, lineHeight: 1.6 } : null),
-      ...(isPassword ? { letterSpacing: visible ? 'normal' : value ? '2px' : 'normal' } : null),
+      ...(isPassword ? { letterSpacing: visible ? 'normal' : hasValue ? '2px' : 'normal' } : null),
+      ...(isNumber ? { fontVariantNumeric: 'tabular-nums' as const } : null),
       ...(isDateLike ? {
-        color: !focused && !value ? 'transparent' : t.text,
+        color: !focused && !hasValue ? 'transparent' : t.text,
         colorScheme: colorScheme(t.bg),
       } : null),
     };
@@ -231,9 +286,11 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
               style={fieldStyle}
             />
           )}
+
           <FloatingLabel htmlFor={id} label={label} floated={floated} error={error} t={t} textarea={isTextarea} />
+
           {isTextarea ? (
-            value && (
+            hasValue && (
               <div style={{ position: 'absolute', right: 8, top: 8 }}>
                 <IconActionButton onClick={handleClear} t={t} disabled={disabled} ariaLabel="Очистить">
                   <IcoX s={13} />
@@ -242,8 +299,8 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
             )
           ) : (
             <FieldActions>
-              {value && !isDateLike && <ClearButton onClick={handleClear} t={t} disabled={disabled} size={isPassword || isNumber ? 12 : 14} />}
-              {value && isDateLike && <ClearButton onClick={handleClear} t={t} disabled={disabled} size={14} />}
+              {hasValue && !isDateLike && <ClearButton onClick={handleClear} t={t} disabled={disabled} size={isPassword || isNumber ? 12 : 14} />}
+              {hasValue && isDateLike && <ClearButton onClick={handleClear} t={t} disabled={disabled} size={14} />}
               {isPassword && (
                 <IconActionButton
                   onClick={() => { if (!disabled) setVisible((v) => !v); }}
@@ -254,7 +311,7 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
                 </IconActionButton>
               )}
               {isNumber && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginLeft: value ? 2 : 0 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginLeft: hasValue ? 2 : 0 }}>
                   <button type="button" onPointerDown={keepFocus} onClick={() => stepBy(1)} disabled={disabled}
                     aria-label="Увеличить" style={stepperStyle} onPointerEnter={hoverAccent} onPointerLeave={hoverReset}>
                     <IcoArrowUp s={12} />
@@ -273,6 +330,7 @@ const CustomInput = forwardRef<HTMLInputElement | HTMLTextAreaElement, CustomInp
             </FieldActions>
           )}
         </div>
+
         {isTextarea && maxLength != null && (
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
             <span style={{ fontSize: 11, color: value.length >= maxLength ? t.danger : t.placeholder }}>

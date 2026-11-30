@@ -1,13 +1,29 @@
+// Feedback.tsx - UI Kit
 // Feedback.tsx — тосты и confirm-диалог вместо alert()/window.confirm().
 // Оборачивается один раз в корне приложения: <FeedbackProvider theme={t}>…</FeedbackProvider>.
+//
+// ИЗМЕНЕНИЯ:
+//  • confirm() выстраивается в очередь FIFO: повторный вызов больше не
+//    подменяет состояние и не теряет resolve предыдущего — каждый ожидающий
+//    `await confirm(...)` получает свой ответ. При размонтировании провайдера
+//    незавершённые запросы резолвятся в false (никто не зависает навсегда).
+//  • Семантические иконки: info — «i» в круге, warning/danger — треугольник
+//    с «!», error — круг с крестом, success — галочка (вместо воронки/лупы).
+//  • Провайдер регистрирует глобальный обработчик ошибок useFetch
+//    (setFetchErrorHandler):失败 загрузки видны тостом без правок страниц.
+//    Одинаковые сообщения дедуплицируются в окне 3 с — 12 справочников
+//    одного фильтра не превращаются в 12 тостов.
+//  • Слой тостов поднят выше модалок (zIndex 2000) — уведомление не
+//    прячется под окном и полноэкранным просмотром фото.
 import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode,
 } from 'react';
 import type { Theme } from '../themes/theme';
 import { useResponsive } from '../context/AppContext';
+import { setFetchErrorHandler } from '../hooks';
 import Modal from './Modal';
 import Button from './Button';
-import { IcoCheck, IcoX, IcoSearch, IcoFilter } from './icons';
+import { IcoCheck, IcoX } from './icons';
 
 type ToastKind = 'success' | 'error' | 'info' | 'warning';
 
@@ -43,17 +59,66 @@ export interface ConfirmOptions {
 }
 
 interface ToastItem extends ToastOptions { id: number; kind: ToastKind; text: string }
-interface ConfirmState extends ConfirmOptions { resolve: (v: boolean) => void }
+interface ConfirmState extends ConfirmOptions { id: number; resolve: (v: boolean) => void }
 
 const FeedbackCtx = createContext<{ toast: ToastApi; confirm: (o: ConfirmOptions) => Promise<boolean> } | null>(null);
+
 let seq = 0;
+
+/** Тосты живут выше модалок (1000+) и полноэкранного просмотра. */
+const TOAST_Z = 2000;
+/** Окно дедупликации одинаковых ошибок загрузки, мс. */
+const ERROR_DEDUPE_MS = 3000;
+
+/* ── Семантические глифы (локальные, чтобы не расширять icons.tsx) ── */
+const InfoGlyph = ({ s = 14 }: { s?: number }) => (
+  <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9.5" />
+    <line x1="12" y1="11" x2="12" y2="16.5" />
+    <circle cx="12" cy="7.6" r="0.9" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const WarningGlyph = ({ s = 14 }: { s?: number }) => (
+  <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 3.2 22 20H2Z" />
+    <line x1="12" y1="9.5" x2="12" y2="14" />
+    <circle cx="12" cy="17" r="0.9" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+const ErrorGlyph = ({ s = 14 }: { s?: number }) => (
+  <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9.5" />
+    <line x1="8.6" y1="8.6" x2="15.4" y2="15.4" />
+    <line x1="15.4" y1="8.6" x2="8.6" y2="15.4" />
+  </svg>
+);
+
+const SuccessGlyph = ({ s = 14 }: { s?: number }) => (
+  <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <circle cx="12" cy="12" r="9.5" />
+    <path d="M7.8 12.4l2.9 2.9 5.5-6" />
+  </svg>
+);
 
 /** Провайдер тостов и confirm-диалога. Требует тему оформления. */
 export function FeedbackProvider({ theme: t, children }: { theme: Theme; children: ReactNode }) {
   const { isMobile } = useResponsive();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const timers = useRef(new Map<number, number>());
+
+  /* ── Очередь confirm: голова показывается, остальные ждут ── */
+  const confirmQueueRef = useRef<ConfirmState[]>([]);
+  const [confirmHead, setConfirmHead] = useState<ConfirmState | null>(null);
+
+  const syncConfirmHead = useCallback(() => {
+    setConfirmHead(confirmQueueRef.current[0] ?? null);
+  }, []);
 
   const dismiss = useCallback((id: number) => {
     setToasts((list) => list.filter((x) => x.id !== id));
@@ -68,7 +133,16 @@ export function FeedbackProvider({ theme: t, children }: { theme: Theme; childre
     timers.current.set(id, window.setTimeout(() => dismiss(id), ttl));
   }, [dismiss]);
 
-  useEffect(() => () => { timers.current.forEach((tm) => window.clearTimeout(tm)); timers.current.clear(); }, []);
+  useEffect(() => () => {
+    timers.current.forEach((tm) => window.clearTimeout(tm));
+    timers.current.clear();
+  }, []);
+
+  // Незавершённые confirm при уходе провайдера — резолвим в false.
+  useEffect(() => () => {
+    confirmQueueRef.current.forEach((c) => c.resolve(false));
+    confirmQueueRef.current = [];
+  }, []);
 
   const toast = useMemo<ToastApi>(() => ({
     success: (m, o) => show('success', m, o),
@@ -77,27 +151,67 @@ export function FeedbackProvider({ theme: t, children }: { theme: Theme; childre
     warning: (m, o) => show('warning', m, o),
   }), [show]);
 
-  const confirm = useCallback((o: ConfirmOptions) =>
-    new Promise<boolean>((resolve) => setConfirmState({ ...o, resolve })), []);
+  /* ── Ошибки useFetchsurface автоматически, с дедупликацией ── */
+  const lastFetchErrorRef = useRef(new Map<string, number>());
+  useEffect(() => setFetchErrorHandler((message) => {
+    const now = Date.now();
+    const prev = lastFetchErrorRef.current.get(message) ?? 0;
+    if (now - prev < ERROR_DEDUPE_MS) return;
+    if (lastFetchErrorRef.current.size > 40) lastFetchErrorRef.current.clear();
+    lastFetchErrorRef.current.set(message, now);
+    show('error', message);
+  }), [show]);
 
-  const closeConfirm = (v: boolean) => { confirmState?.resolve(v); setConfirmState(null); };
+  const confirm = useCallback((o: ConfirmOptions) => new Promise<boolean>((resolve) => {
+    confirmQueueRef.current = [...confirmQueueRef.current, { ...o, id: ++seq, resolve }];
+    syncConfirmHead();
+  }), [syncConfirmHead]);
+
+  const closeConfirm = useCallback((value: boolean) => {
+    const [head, ...rest] = confirmQueueRef.current;
+    if (!head) return;
+    confirmQueueRef.current = rest;
+    head.resolve(value);
+    syncConfirmHead();
+  }, [syncConfirmHead]);
+
   const value = useMemo(() => ({ toast, confirm }), [toast, confirm]);
 
-  const colors: Record<ToastKind, string> = { success: t.success, error: t.danger, info: t.accent, warning: t.pending };
-  const icons: Record<ToastKind, ReactNode> = {
-    success: <IcoCheck s={13} />, error: <IcoX s={12} />, info: <IcoSearch s={13} />, warning: <IcoFilter s={13} />,
+  const colors: Record<ToastKind, string> = {
+    success: t.success, error: t.danger, info: t.accent, warning: t.pending,
   };
+  const icons: Record<ToastKind, ReactNode> = {
+    success: <SuccessGlyph s={15} />,
+    error: <ErrorGlyph s={15} />,
+    info: <InfoGlyph s={15} />,
+    warning: <WarningGlyph s={15} />,
+  };
+
+  const confirmFields = useMemo(() => [{
+    row: 0, col: 0,
+    content: (
+      <div style={{ color: t.text, fontSize: 14, lineHeight: 1.6, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+        {confirmHead?.danger && (
+          <span style={{ color: t.danger, display: 'flex', marginTop: 2, flexShrink: 0 }}>
+            <WarningGlyph s={18} />
+          </span>
+        )}
+        <div style={{ minWidth: 0 }}>{confirmHead?.message}</div>
+      </div>
+    ),
+  }], [confirmHead, t]);
 
   return (
     <FeedbackCtx.Provider value={value}>
       {children}
-      <div role="status" aria-live="polite" style={{
-        position: 'fixed', zIndex: 1200, right: 16, left: isMobile ? 16 : 'auto',
+
+      <div role="region" aria-label="Уведомления" aria-live="polite" style={{
+        position: 'fixed', zIndex: TOAST_Z, right: 16, left: isMobile ? 16 : 'auto',
         bottom: `calc(${isMobile ? 76 : 16}px + env(safe-area-inset-bottom, 0px))`,
         display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 400, pointerEvents: 'none',
       }}>
         {toasts.map((item) => (
-          <div key={item.id} style={{
+          <div key={item.id} role={item.kind === 'error' ? 'alert' : 'status'} style={{
             pointerEvents: 'auto', display: 'flex', alignItems: 'center', gap: 10,
             background: t.bgSurface, border: `1px solid ${t.border}`, borderLeft: `3px solid ${colors[item.kind]}`,
             borderRadius: 12, padding: '10px 12px', boxShadow: t.shadowLg, color: t.text, fontSize: 13, lineHeight: 1.45,
@@ -116,19 +230,14 @@ export function FeedbackProvider({ theme: t, children }: { theme: Theme; childre
           </div>
         ))}
       </div>
+
       <Modal
-        theme={t} isOpen={!!confirmState} onClose={() => closeConfirm(false)} onOk={() => closeConfirm(true)}
-        title={confirmState?.title ?? 'Подтверждение'} columns={1} rows={1} width={460}
-        okText={confirmState?.okText ?? 'Подтвердить'} cancelText={confirmState?.cancelText ?? 'Отмена'}
-        fields={[{
-          row: 0, col: 0,
-          content: (
-            <div style={{ color: t.text, fontSize: 14, lineHeight: 1.6, display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-              {confirmState?.danger && <span style={{ color: t.danger, display: 'flex', marginTop: 2 }}><IcoFilter s={16} /></span>}
-              <div style={{ minWidth: 0 }}>{confirmState?.message}</div>
-            </div>
-          ),
-        }]}
+        theme={t} isOpen={!!confirmHead}
+        onClose={() => closeConfirm(false)} onOk={() => closeConfirm(true)}
+        title={confirmHead?.title ?? 'Подтверждение'} columns={1} rows={1} width={460}
+        okText={confirmHead?.okText ?? 'Подтвердить'}
+        cancelText={confirmHead?.cancelText ?? 'Отмена'}
+        fields={confirmFields}
       />
     </FeedbackCtx.Provider>
   );

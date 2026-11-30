@@ -1,7 +1,14 @@
+// Pagination.tsx - UI Kit
 // Pagination.tsx — единая пагинация: десктоп-панель и мобильная компактная
 // строка (свайп, long-press для перехода, bottom-sheet выбора perPage).
 // Режим выбирается автоматически через useResponsive().
-
+//
+// ИЗМЕНЕНИЯ:
+//  • Escape в дропдауне perPage, в bottom-sheet и в поле перехода гасит
+//    событие (stopPropagation) — модалка под пагинацией не закрывается.
+//  • Поле перехода: значение читается через ref, поэтому Escape ОТМЕНЯЕТ
+//    ввод (blur после размонтирования больше не применяет номер), а Enter
+//    применяет его ровно один раз.
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../themes/theme';
@@ -79,7 +86,6 @@ export function Pagination({
 }
 
 /* ───────────────────────── Общие пропсы вариантов ───────────────────────── */
-
 interface BarProps {
   t: Theme; page: number; perPage: number; total: number; totalPages: number;
   start: number; end: number;
@@ -88,7 +94,6 @@ interface BarProps {
 }
 
 /* ───────────────────────── Desktop ───────────────────────── */
-
 function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, changePerPage, perPageOptions, showPerPage }: BarProps) {
   const [dropOpen, setDropOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -101,10 +106,20 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
       const target = e.target as Node;
       if (!dropRef.current?.contains(target) && !btnRef.current?.contains(target)) setDropOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setDropOpen(false); btnRef.current?.focus(); } };
+    // Escape закрывает только дропдаун — модалка под ним не закрывается.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDropOpen(false);
+      btnRef.current?.focus();
+    };
     document.addEventListener('pointerdown', onPointer);
     document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onPointer); document.removeEventListener('keydown', onKey); };
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
   }, [dropOpen]);
 
   useEffect(() => {
@@ -144,7 +159,7 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
     }}>
       {perPageOptions.map((n) => (
         <button key={n} type="button" role="menuitemradio" aria-checked={perPage === n}
-          onClick={() => { changePerPage(n); setDropOpen(false); }}
+          onClick={() => { changePerPage(n); setDropOpen(false); btnRef.current?.focus(); }}
           style={{
             display: 'block', width: '100%', padding: '7px 12px', textAlign: 'left',
             background: perPage === n ? t.navHoverBg : 'transparent', border: 'none', borderRadius: 7,
@@ -182,6 +197,7 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
           </button>
         )}
       </div>
+
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <button type="button" aria-label="Предыдущая страница" onClick={() => goTo(page - 1)} disabled={page === 1}
           style={{ ...btn, opacity: page === 1 ? 0.35 : 1, cursor: page === 1 ? 'not-allowed' : 'pointer' }}>
@@ -216,16 +232,24 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
 }
 
 /* ───────────────────────── Mobile ───────────────────────── */
-
 function MobileBar({
   t, page, perPage, total, totalPages, start, end, goTo, changePerPage,
   perPageOptions, showPerPage, sticky, stickyOffset, swipeEnabled,
 }: BarProps & { sticky: boolean; stickyOffset: number; swipeEnabled: boolean }) {
   const [selectOpen, setSelectOpen] = useState(false);
   const [gotoInput, setGotoInput] = useState<string | null>(null);
+  /** Зеркало значения: blur после Escape не должен применять номер. */
+  const gotoInputRef = useRef<string | null>(null);
   const longPressRef = useRef<number | null>(null);
   const touchRef = useRef<{ x: number; y: number } | null>(null);
+  const perPageBtnRef = useRef<HTMLButtonElement>(null);
+
   useBodyScrollLock(selectOpen);
+
+  const setGoto = useCallback((v: string | null) => {
+    gotoInputRef.current = v;
+    setGotoInput(v);
+  }, []);
 
   const cancelLongPress = useCallback(() => {
     if (longPressRef.current) { clearTimeout(longPressRef.current); longPressRef.current = null; }
@@ -234,27 +258,37 @@ function MobileBar({
 
   useEffect(() => {
     if (!selectOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setSelectOpen(false); };
+    // Escape закрывает только bottom-sheet.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSelectOpen(false);
+      perPageBtnRef.current?.focus();
+    };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [selectOpen]);
 
   const startLongPress = () => {
     cancelLongPress();
-    longPressRef.current = window.setTimeout(() => setGotoInput(String(page)), 500);
+    longPressRef.current = window.setTimeout(() => setGoto(String(page)), 500);
   };
-  const commitGoto = () => {
-    if (gotoInput === null) return;
-    const n = parseInt(gotoInput, 10);
+
+  const commitGoto = useCallback(() => {
+    const raw = gotoInputRef.current;
+    if (raw === null) return;
+    setGoto(null);                       // сбрасываем ДО goTo — blur не применит повторно
+    const n = parseInt(raw, 10);
     if (!isNaN(n)) goTo(n);
-    setGotoInput(null);
-  };
+  }, [goTo, setGoto]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (!swipeEnabled) return;
     const touch = e.touches[0];
     touchRef.current = { x: touch.clientX, y: touch.clientY };
   };
+
   const handleTouchEnd = (e: React.TouchEvent) => {
     if (!swipeEnabled || !touchRef.current) return;
     const touch = e.changedTouches[0];
@@ -272,6 +306,7 @@ function MobileBar({
     color: disabled ? t.placeholder : t.text, cursor: disabled ? 'not-allowed' : 'pointer',
     opacity: disabled ? 0.5 : 1, padding: 0, transition: 'transform 0.12s ease, opacity 0.12s',
   });
+
   const press = (e: React.PointerEvent<HTMLButtonElement>) => { if (!e.currentTarget.disabled) e.currentTarget.style.transform = 'scale(0.95)'; };
   const unpress = (e: React.PointerEvent<HTMLButtonElement>) => { e.currentTarget.style.transform = 'scale(1)'; };
 
@@ -288,14 +323,25 @@ function MobileBar({
           style={navBtn(page <= 1)}>
           <IcoChevronLeft s={16} />
         </button>
+
         <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
           <div style={{ flex: 1, minWidth: 0, userSelect: 'none' }}
             onTouchStart={startLongPress} onTouchEnd={cancelLongPress} onTouchMove={cancelLongPress}>
             {gotoInput !== null ? (
               <input type="number" autoFocus inputMode="numeric" value={gotoInput}
-                onChange={(e) => setGotoInput(e.target.value)}
+                aria-label="Номер страницы"
+                onChange={(e) => setGoto(e.target.value)}
                 onBlur={commitGoto}
-                onKeyDown={(e) => { if (e.key === 'Enter') commitGoto(); if (e.key === 'Escape') setGotoInput(null); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault(); e.stopPropagation();
+                    commitGoto();
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault(); e.stopPropagation();
+                    setGoto(null);       // отмена: номер НЕ применяется
+                  }
+                }}
                 style={{
                   width: '100%', height: 32, textAlign: 'center', fontSize: 16, fontWeight: 600,
                   border: `1px solid ${t.accent}`, borderRadius: 6, background: t.bgSurface,
@@ -312,8 +358,9 @@ function MobileBar({
               </>
             )}
           </div>
+
           {showPerPage && (
-            <button type="button" onClick={() => setSelectOpen(true)}
+            <button ref={perPageBtnRef} type="button" onClick={() => setSelectOpen(true)}
               aria-label={`Записей на странице: ${perPage}. Нажмите, чтобы изменить`}
               style={{
                 flexShrink: 0, height: 32, minWidth: 60, padding: '0 10px',
@@ -326,6 +373,7 @@ function MobileBar({
             </button>
           )}
         </div>
+
         <button type="button" aria-label="Следующая страница" disabled={page >= totalPages}
           onClick={() => goTo(page + 1)} onPointerDown={press} onPointerUp={unpress} onPointerCancel={unpress}
           style={navBtn(page >= totalPages)}>
@@ -344,7 +392,8 @@ function MobileBar({
               paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))',
             }}>
             {perPageOptions.map((n) => (
-              <button key={n} type="button" onClick={() => { setSelectOpen(false); if (n !== perPage) changePerPage(n); }}
+              <button key={n} type="button"
+                onClick={() => { setSelectOpen(false); if (n !== perPage) changePerPage(n); perPageBtnRef.current?.focus(); }}
                 style={{
                   display: 'block', width: '100%', minHeight: 48, padding: '12px 16px', textAlign: 'center',
                   background: perPage === n ? t.navHoverBg : 'transparent', border: 'none', borderRadius: 10,

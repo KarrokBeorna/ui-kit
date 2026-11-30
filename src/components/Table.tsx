@@ -1,25 +1,27 @@
 // Table.tsx - UI Kit
 // Table.tsx — таблица + мобильные карточки + фабрика колонки действий.
 //
-// ИЗМЕНЕНИЯ (мобильные карточки):
-//  • значения полей переносятся по словам и обрезаются тем же лимитом строк,
-//    что и метки (заголовки столбцов) — проп labelMaxLines, по умолчанию 3;
-//  • настройка полей карточки: кнопка «Поля карточки» над списком открывает
-//    модалку с чекбоксами, порядком (↑/↓), «Выбрать все» / «Скрыть все».
-//    Набор НЕ зависит от видимости колонок десктопа и сохраняется отдельно:
-//    localStorage 'table-mobile-fields:<persistKey>';
-//  • модалка «Поля карточки»: список чекбоксов занимает ВСЮ свободную зону
-//    между шапкой и футером на любой высоте экрана (bodyOverflow='hidden' +
-//    flex-раскладка). Подсказка и быстрые действия закреплены сверху,
-//    скроллится только список — без пустого «хвоста» на длинных телефонах.
+// ИЗМЕНЕНИЯ:
+//  • Догрузка карточек больше не сбрасывается на каждом автообновлении:
+//    сброс происходит только при смене самого набора строк (сравнение
+//    ключей уже раскрытого префикса, с допуском на новые записи сверху).
+//    Обновление тех же данных сохраняет раскрытые карточки.
+//  • Поля мобильной карточки получают устойчивые уникальные id
+//    (MobileCardField.id либо slug метки с счётчиком повторов) — одинаковые
+//    заголовки больше не схлопываются в Map и не дают дублей React-ключей.
+//  • Обрезанные ячейки десктопа получили title с полным значением.
+//  • Шестерёнка опущена под закреплённую панель фильтров (zIndex 30 < 50)
+//    и не уходит за край экрана.
 //
 // Ранее:
+//  • значения карточек переносятся и обрезаются тем же лимитом строк, что
+//    и метки (labelMaxLines);
+//  • настройка полей карточки с порядком и персистом отдельно от десктопа;
 //  • зебра (stripe / 'odd' / 'even') + настройка в шестерёнке десктопа;
-//  • действие 'photos' (onPhotos / photosIcon) — просмотр фотографий записи;
+//  • действие 'photos' (onPhotos / photosIcon);
 //  • шестерёнка следует за таблицей при любом сдвиге layout (watchLayout);
 //  • ACL: Column.acl / MobileCardField.acl; ActionsColumn({ acl }) объявляет
-//    и проверяет ресурсы; labels — имена действий для редактора ролей;
-//    allow — точечное скрытие действия для конкретной строки.
+//    и проверяет ресурсы; labels — имена действий; allow — точечное скрытие.
 import React, {
   useState, useMemo, useCallback, useRef, useLayoutEffect, Fragment, useEffect,
 } from 'react';
@@ -34,7 +36,6 @@ import { useAutoRefresh, useStyleTag, watchLayout } from '../hooks';
 import { useAcl, useAclResource, registerResource } from '../acl';
 
 /* ───────────────────────── Сортировка ───────────────────────── */
-
 export type SortDirection = 'asc' | 'desc';
 /** Состояние многоуровневой сортировки. */
 export type SortState = { key: string; direction: SortDirection }[];
@@ -69,7 +70,6 @@ export function useSort<T extends Record<string, any>>(data: T[], initialSort: S
 }
 
 /* ───────────────────────── Персист колонок + зебры (внутренний) ───────────────────────── */
-
 /** Режим чередования строк: 'even' — полоса на чётных, 'odd' — на нечётных, false — выключено. */
 export type StripeMode = 'odd' | 'even' | false;
 
@@ -174,12 +174,10 @@ function usePersistedTableColumns(
 
   const columnOrder = useMemo(() => [...order, ...pinned], [order, pinned]);
   const visibleColumns = useMemo(() => [...visible, ...pinned], [visible, pinned]);
-
   return { columnOrder, visibleColumns, stripe, onApplySettings };
 }
 
 /* ───────────────────────── Персист полей мобильной карточки ───────────────────────── */
-
 interface StoredMobileFields { order: string[]; visible: string[]; }
 
 function loadMobileFields(key: string): StoredMobileFields | null {
@@ -259,7 +257,6 @@ function usePersistedMobileFields(tableKey: string, allKeys: string[], enabled: 
 }
 
 /* ───────────────────────── ActionsColumn ───────────────────────── */
-
 /** Вид действия в колонке «Действия». */
 export type ActionKind = 'edit' | 'download' | 'photos' | 'log' | 'delete' | 'restore';
 
@@ -315,9 +312,9 @@ function ActionsCell<T>({ row, o }: { row: T; o: ActionsColumnOptions<T> }) {
     editIcon = '✎', downloadIcon = '⬇', photosIcon = '🖼', logIcon = '⌸', deleteIcon = '✕', restoreIcon = '⟳',
     extraActions, isMobile = false, buttonSize, acl, labels, allow,
   } = o;
+
   const gap = o.gap ?? (isMobile ? 8 : 6);
   const size = buttonSize ?? (isMobile ? 'md' : 'sm');
-
   const idOf = (kind: ActionKind) => (acl ? `${acl}.${kind}` : undefined);
   const labelOf = (kind: ActionKind) => labels?.[kind] ?? `${header}: ${ACTION_LABELS[kind]}`;
   const show = (kind: ActionKind) =>
@@ -373,7 +370,6 @@ export function ActionsColumn<T>(options: ActionsColumnOptions<T>) {
 }
 
 /* ───────────────────────── MobileCardList ───────────────────────── */
-
 /** Поле мобильной карточки. */
 export interface MobileCardField<T> {
   label: string;
@@ -381,6 +377,11 @@ export interface MobileCardField<T> {
   hidden?: boolean;
   /** Идентификатор ресурса. Нет права — поле скрыто. */
   acl?: string;
+  /**
+   * Устойчивый идентификатор для настройки/персиста и React-ключей.
+   * Без него генерируется из метки; повторяющиеся метки получают суффикс.
+   */
+  id?: string;
 }
 
 export interface MobileCardListProps<T> {
@@ -425,6 +426,9 @@ export interface MobileCardListProps<T> {
   refetch?: () => void | Promise<void>;
 }
 
+/** Сколько новых строк сверху допускаем без сброса догрузки. */
+const HEAD_SHIFT_TOLERANCE = 5;
+
 /** Мобильный список карточек с lazy-догрузкой и скелетоном. */
 export function MobileCardList<T extends Record<string, any>>({
   t, data, rowKey, fields, titleRender, titleMaxLines = 2, titleMaxChars,
@@ -441,7 +445,36 @@ export function MobileCardList<T extends Record<string, any>>({
     paused: autoRefreshPaused || !refetch || autoRefreshInterval === undefined,
   });
 
-  useEffect(() => { setVisibleCount(pageSize); }, [data, pageSize]);
+  /* ── Догрузка переживает автообновление тех же данных ── */
+  const rowKeys = useMemo(() => data.map((r) => String(r[rowKey])), [data, rowKey]);
+  const prevRowKeysRef = useRef<string[]>([]);
+  const visibleCountRef = useRef(visibleCount);
+  visibleCountRef.current = visibleCount;
+
+  useEffect(() => {
+    const prev = prevRowKeysRef.current;
+    prevRowKeysRef.current = rowKeys;
+
+    // Ищем прежнюю первую строку в новом списке: новые записи сверху
+    // (журнал с автообновлением) не должны сбрасывать раскрытые карточки.
+    let offset = 0;
+    let sameList = prev.length > 0 && rowKeys.length > 0;
+    if (sameList) {
+      const found = rowKeys.indexOf(prev[0]);
+      if (found === -1 || found > HEAD_SHIFT_TOLERANCE) sameList = false;
+      else offset = found;
+    }
+    if (sameList) {
+      const upto = Math.min(prev.length, rowKeys.length - offset, visibleCountRef.current);
+      for (let i = 0; i < upto; i++) {
+        if (prev[i] !== rowKeys[i + offset]) { sameList = false; break; }
+      }
+    }
+
+    if (!sameList) { setVisibleCount(pageSize); return; }
+    // Тот же набор — сохраняем прогресс, только не выходим за границы.
+    setVisibleCount((c) => Math.min(Math.max(c, pageSize), Math.max(rowKeys.length, pageSize)));
+  }, [rowKeys, pageSize]);
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -534,10 +567,10 @@ export function MobileCardList<T extends Record<string, any>>({
               gridTemplateColumns: `minmax(0, ${labelMaxWidth}px) minmax(0, 1fr)`,
               gap: '6px 12px', fontSize: 13, lineHeight: 1.45, alignItems: 'start',
             }}>
-              {visibleFields.map((f) => {
+              {visibleFields.map((f, fi) => {
                 const content = f.render(row);
                 return (
-                  <Fragment key={f.label}>
+                  <Fragment key={f.id ?? `${f.label}-${fi}`}>
                     <dt style={{ color: t.textMuted, ...clampedTextStyle }}>
                       {f.label}
                     </dt>
@@ -573,7 +606,6 @@ export function MobileCardList<T extends Record<string, any>>({
 }
 
 /* ───────────────────────── Table ───────────────────────── */
-
 /** Колонка таблицы. */
 export interface Column<T extends Record<string, any> = any> {
   key: string;
@@ -672,6 +704,9 @@ const TABLE_CSS = `
 @media (prefers-reduced-motion: reduce) { .kbs-table-gear, .kbs-col-move, .kbs-mobile-fields-btn { transition: none !important; } }
 `;
 
+/** zIndex шестерёнки: выше контента таблицы и пагинации (20), ниже фильтров (50). */
+const GEAR_Z = 30;
+
 const normalizeStripe = (s: boolean | StripeMode | undefined): StripeMode | undefined =>
   s === undefined ? undefined : s === false ? false : s === true ? 'even' : s;
 
@@ -680,6 +715,16 @@ interface MobileFieldEntry<T> {
   id: string;
   label: string;
   field: MobileCardField<T>;
+}
+
+/** Slug метки + счётчик повторов: одинаковые заголовки получают разные id. */
+function uniqueFieldId(label: string, used: Set<string>): string {
+  const base = label.trim().toLowerCase().replace(/\s+/g, '-') || 'field';
+  let id = base;
+  let n = 2;
+  while (used.has(id)) id = `${base}-${n++}`;
+  used.add(id);
+  return id;
 }
 
 /**
@@ -750,11 +795,12 @@ export default function Table<T extends Record<string, any>>({
   /* Порядок / видимость */
   const [internalOrder, setInternalOrder] = useState<string[]>(() => columns.map((c) => c.key));
   const [internalVisible, setInternalVisible] = useState<Set<string>>(() => new Set(columns.map((c) => c.key)));
+
   const order = externalColumnOrder !== undefined ? externalColumnOrder : persistKey ? persisted.columnOrder : internalOrder;
   const visibleKeys = useMemo(() =>
     externalVisibleColumns !== undefined ? new Set(externalVisibleColumns)
       : persistKey ? new Set(persisted.visibleColumns)
-      : internalVisible,
+        : internalVisible,
     [externalVisibleColumns, persistKey, persisted.visibleColumns, internalVisible]);
 
   const columnByKey = useMemo(() => {
@@ -762,12 +808,14 @@ export default function Table<T extends Record<string, any>>({
     for (const col of columns) map.set(col.key, col);
     return map;
   }, [columns]);
+
   const stickyRightSet = useMemo(() => new Set(stickyRight), [stickyRight]);
 
   const updateOrder = useCallback((newOrder: string[]) => {
     if (onColumnOrderChange) onColumnOrderChange(newOrder);
     else setInternalOrder(newOrder);
   }, [onColumnOrderChange]);
+
   const updateVisible = useCallback((newVisible: Set<string>) => {
     if (onVisibleColumnsChange) onVisibleColumnsChange(Array.from(newVisible));
     else setInternalVisible(newVisible);
@@ -869,14 +917,18 @@ export default function Table<T extends Record<string, any>>({
     toggleVisible, moveColumn, getMoveButtonStyle, can]);
 
   /* ── Мобильные карточки: независимый набор полей + настройка ── */
-
-  // Базовый список полей карточки: явные mobileFields (id = label) либо
-  // колонки без 'actions' (id = key). ACL учитывается сразу.
+  // Базовый список полей карточки: явные mobileFields (устойчивый уникальный id)
+  // либо колонки без 'actions' (id = key). ACL учитывается сразу.
   const mobileBaseFields = useMemo<MobileFieldEntry<T>[]>(() => {
     if (mobileFields) {
+      const used = new Set<string>();
       return mobileFields
         .filter((f) => !f.hidden && can(f.acl))
-        .map((f) => ({ id: f.label, label: f.label, field: f }));
+        .map((f) => {
+          const id = f.id && !used.has(f.id) ? f.id : uniqueFieldId(f.label, used);
+          used.add(id);
+          return { id, label: f.label, field: { ...f, id } };
+        });
     }
     return columns
       .filter((c) => c.key !== 'actions' && can(c.acl))
@@ -886,6 +938,7 @@ export default function Table<T extends Record<string, any>>({
           id: c.key,
           label,
           field: {
+            id: c.key,
             label,
             render: (row: T) => c.render ? c.render((row as any)[c.key], row) : (row as any)[c.key],
           },
@@ -957,8 +1010,7 @@ export default function Table<T extends Record<string, any>>({
    * Содержимое модалки «Поля карточки».
    * Колонка тянется на всю свободную высоту fullscreen-модалки: подсказка и
    * быстрые действия закреплены (flexShrink: 0), список чекбоксов занимает
-   * всё оставшееся место (flex: 1) и скроллится внутри себя. На длинных
-   * экранах больше нет пустой зоны под списком.
+   * всё оставшееся место (flex: 1) и скроллится внутри себя.
    */
   const mobileSettingsField = useMemo(() => ({
     row: 0, col: 0,
@@ -1046,7 +1098,9 @@ export default function Table<T extends Record<string, any>>({
       .filter((col): col is Column<T> => col !== undefined && can(col.acl));
   }, [order, visibleKeys, columnByKey, can]);
 
-  const firstStickyKey = useMemo(() => displayColumns.find((c) => stickyRightSet.has(c.key))?.key, [displayColumns, stickyRightSet]);
+  const firstStickyKey = useMemo(
+    () => displayColumns.find((c) => stickyRightSet.has(c.key))?.key,
+    [displayColumns, stickyRightSet]);
 
   /**
    * Фон липкой ячейки должен совпадать с фоном строки (зебра/выделение),
@@ -1067,6 +1121,7 @@ export default function Table<T extends Record<string, any>>({
     color: t.text, textAlign: 'left',
     // Фон ячейки прозрачный: раскрашивается сама строка (зебра/ховер/выделение).
   };
+
   const headerCellStyle: React.CSSProperties = {
     ...cellBaseStyle, fontWeight: 600, cursor: 'default', transition: 'background 0.15s',
     position: 'sticky', top: 0, zIndex: 3, background: t.bgSurface,
@@ -1075,6 +1130,7 @@ export default function Table<T extends Record<string, any>>({
   /* Шестерёнка в портале: следует за таблицей при любом сдвиге layout */
   const wrapRef = useRef<HTMLDivElement>(null);
   const [gearPos, setGearPos] = useState<{ top: number; left: number } | null>(null);
+
   useLayoutEffect(() => {
     if (willRenderMobile || typeof window === 'undefined') { setGearPos(null); return; }
     const el = wrapRef.current;
@@ -1082,7 +1138,9 @@ export default function Table<T extends Record<string, any>>({
     const update = () => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.bottom < 8 || r.top > window.innerHeight - 8) { setGearPos(null); return; }
-      const top = r.top - 12, left = r.left - 12;
+      // Не уходим за край экрана при малых отступах страницы.
+      const top = Math.max(4, r.top - 12);
+      const left = Math.max(4, r.left - 12);
       setGearPos((prev) => prev && Math.abs(prev.top - top) < 0.5 && Math.abs(prev.left - left) < 0.5 ? prev : { top, left });
     };
     update();
@@ -1144,12 +1202,14 @@ export default function Table<T extends Record<string, any>>({
             </button>
           </div>
         )}
+
         <MobileCardList t={t} data={dataToRender} rowKey={rowKey as keyof T} fields={fields}
           titleRender={mobileTitleRender} titleMaxLines={mobileTitleMaxLines} titleMaxChars={mobileTitleMaxChars}
           labelMaxWidth={mobileLabelMaxWidth} labelMaxLines={mobileLabelMaxLines}
           onRowClick={onRowClick} actions={mobileActions ?? autoActions}
           rowStyle={rowStyle} rowClassName={rowClassName} loading={loading}
           autoRefreshInterval={autoRefreshInterval} autoRefreshPaused={autoRefreshPaused} refetch={refetch} />
+
         <Modal theme={t} isOpen={mobileSettingsOpen} onClose={() => setMobileSettingsOpen(false)}
           onOk={applyMobileSettings} title="Поля карточки" columns={1} rows={1}
           okText="Применить" cancelText="Отмена" width={520}
@@ -1202,7 +1262,7 @@ export default function Table<T extends Record<string, any>>({
             <tbody>
               {dataToRender.length === 0 ? (
                 <tr>
-                  <td colSpan={displayColumns.length}
+                  <td colSpan={Math.max(1, displayColumns.length)}
                     style={{ padding: 30, textAlign: 'center', color: t.placeholder, background: t.bgSurface }}>
                     {loading ? 'Загрузка…' : 'Нет данных'}
                   </td>
@@ -1228,11 +1288,20 @@ export default function Table<T extends Record<string, any>>({
                       onMouseEnter={(e) => { if (onRowClick && !isSelected) e.currentTarget.style.background = t.navHoverBg; }}
                       onMouseLeave={(e) => { if (onRowClick) e.currentTarget.style.background = rowBg; }}
                     >
-                      {displayColumns.map((col) => (
-                        <td key={col.key} style={{ ...cellBaseStyle, ...getStickyStyle(col.key, false, rowBg), ...col.style }}>
-                          {col.render ? col.render((row as any)[col.key], row) : (row as any)[col.key]}
-                        </td>
-                      ))}
+                      {displayColumns.map((col) => {
+                        const raw = (row as any)[col.key];
+                        const content = col.render ? col.render(raw, row) : raw;
+                        // Обрезанное многоточием значение должно быть доступно целиком.
+                        const title = typeof content === 'string' || typeof content === 'number'
+                          ? String(content)
+                          : typeof raw === 'string' || typeof raw === 'number' ? String(raw) : undefined;
+                        return (
+                          <td key={col.key} title={title}
+                            style={{ ...cellBaseStyle, ...getStickyStyle(col.key, false, rowBg), ...col.style }}>
+                            {content}
+                          </td>
+                        );
+                      })}
                     </tr>
                   );
                 })
@@ -1246,7 +1315,7 @@ export default function Table<T extends Record<string, any>>({
         <button type="button" className="kbs-table-gear" onClick={openSettings}
           aria-label="Настройка таблицы" title="Настройка таблицы"
           style={{
-            position: 'fixed', top: gearPos.top, left: gearPos.left, zIndex: 400,
+            position: 'fixed', top: gearPos.top, left: gearPos.left, zIndex: GEAR_Z,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             width: 24, height: 24, borderRadius: '50%', background: t.bgSurface,
             border: `1px solid ${t.border}`, color: t.iconColor, cursor: 'pointer',

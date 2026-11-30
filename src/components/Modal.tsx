@@ -1,15 +1,24 @@
+// Modal.tsx - UI Kit
 // Modal.tsx — модальное окно с сеткой полей, focus-trap и fullscreen на мобильном.
 //
 // ИЗМЕНЕНИЯ:
-//  • (Блок 1) Интеграция useScrollGuard — тач-скролл по телу модалки не фокусирует поля.
-//  • (Блок 4) Интеграция useHistoryBackClose — аппаратная кнопка «Назад» закрывает модалку.
-//  • (Ранее) Поля поддерживают ACL.
-//  • (Ранее) bodyOverflow='hidden' работает и во fullscreen для одноячеечных модалок.
+//  • Коллизии сетки больше не «съедают» поля: занятая/невозможная позиция
+//    переносится в ближайшее свободное место, а если места нет — сетка
+//    дорастает строками снизу. Поле не может исчезнуть молча.
+//  • Порядок оверлеев берётся из общего стека (useOverlayLayer): z-index
+//    растёт с порядком открытия, isTopmost() не зависит от места в DOM.
+//    Confirm, открытый поверх другой модалки, всегда выше и перехватывает Esc.
+//  • Fullscreen раскладывает поля в порядке (row, col), а не в порядке массива.
+//
+// Ранее:
+//  • useScrollGuard — тач-скролл по телу модалки не фокусирует поля.
+//  • useHistoryBackClose — аппаратная кнопка «Назад» закрывает модалку.
+//  • Поля поддерживают ACL; bodyOverflow='hidden' работает и во fullscreen.
 import React, { useEffect, useRef, useId } from 'react';
 import type { Theme } from '../themes/theme';
 import { IcoX } from './icons';
 import { useResponsive } from '../context/AppContext';
-import { useBodyScrollLock, useScrollGuard, useHistoryBackClose } from '../hooks';
+import { useBodyScrollLock, useScrollGuard, useHistoryBackClose, useOverlayLayer } from '../hooks';
 import { useAcl, registerResource, Acl as AclField } from '../acl';
 
 export interface ModalField {
@@ -46,7 +55,7 @@ export interface ModalProps {
   title?: string;
   /** Колонок сетки полей. */
   columns: number;
-  /** Строк сетки полей. */
+  /** Строк сетки полей (минимум; при коллизиях сетка дорастает). */
   rows: number;
   /** Поля. */
   fields: ModalField[];
@@ -79,6 +88,67 @@ export interface ModalProps {
 
 const FOCUSABLE = 'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
+interface PlacedField {
+  field: ModalField;
+  row: number;
+  col: number;
+  rowSpan: number;
+  colSpan: number;
+}
+
+/**
+ * Раскладка полей по сетке с сохранением ВСЕХ полей.
+ * Заявленная позиция приоритетна; при коллизии — ближайшее свободное место
+ * (построчно сверху вниз); если свободного нет — строки добавляются снизу.
+ */
+function layoutFields(fields: ModalField[], columns: number, rows: number): { placed: PlacedField[]; rowCount: number } {
+  const cols = Math.max(1, columns);
+  let rowCount = Math.max(1, rows);
+  const occupied: boolean[][] = Array.from({ length: rowCount }, () => Array<boolean>(cols).fill(false));
+  const placed: PlacedField[] = [];
+
+  const ensureRows = (need: number) => {
+    while (rowCount < need) { occupied.push(Array<boolean>(cols).fill(false)); rowCount += 1; }
+  };
+  // Несуществующие строки считаются свободными — так работает и «доростание».
+  const isFree = (r: number, c: number, rs: number, cs: number): boolean => {
+    if (r < 0 || c < 0 || c + cs > cols) return false;
+    for (let dr = 0; dr < rs; dr++) {
+      const line = occupied[r + dr];
+      if (!line) continue;
+      for (let dc = 0; dc < cs; dc++) if (line[c + dc]) return false;
+    }
+    return true;
+  };
+
+  for (const field of fields) {
+    const colSpan = Math.max(1, Math.min(field.colspan ?? 1, cols));
+    const rowSpan = Math.max(1, field.rowspan ?? 1);
+    const wantRow = Math.max(0, field.row ?? 0);
+    const wantCol = Math.max(0, Math.min(field.col ?? 0, cols - colSpan));
+
+    let target: { r: number; c: number } | null = null;
+    if (isFree(wantRow, wantCol, rowSpan, colSpan)) {
+      target = { r: wantRow, c: wantCol };
+    } else {
+      for (let r = 0; r <= rowCount && !target; r++) {
+        for (let c = 0; c + colSpan <= cols; c++) {
+          if (isFree(r, c, rowSpan, colSpan)) { target = { r, c }; break; }
+        }
+      }
+    }
+    if (!target) target = { r: rowCount, c: 0 };
+
+    ensureRows(target.r + rowSpan);
+    for (let dr = 0; dr < rowSpan; dr++) {
+      for (let dc = 0; dc < colSpan; dc++) occupied[target.r + dr][target.c + dc] = true;
+    }
+    placed.push({ field, row: target.r, col: target.c, rowSpan, colSpan });
+  }
+
+  return { placed, rowCount };
+}
+
 /** Модальное окно. Enter подтверждает (кроме textarea/кнопок/дропдаунов), Escape закрывает. */
 export default function Modal({
   theme: t, isOpen, onClose, onOk, title = 'Модальное окно',
@@ -93,6 +163,9 @@ export default function Modal({
   const fullscreen = fullscreenProp ?? isMobile;
   const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
 
+  /* ── Общий стек оверлеев: z-index и «кто верхний» ── */
+  const { zIndex, isTopmost } = useOverlayLayer(isOpen);
+
   /* ── ScrollGuard: тач-скролл тела модалки не фокусирует поля ── */
   const { onPointerDown: guardDown, onPointerMove: guardMove, onPointerUp: guardUp } = useScrollGuard(12);
 
@@ -100,11 +173,6 @@ export default function Modal({
 
   /* ── Кнопка «Назад» закрывает модалку ── */
   useHistoryBackClose(isOpen, onClose);
-
-  const isTopmost = () => {
-    const all = document.querySelectorAll('[data-modal="true"]');
-    return all[all.length - 1] === modalRef.current;
-  };
 
   // Ресурсы полей объявляются даже у закрытой модалки — редактор ролей видит их сразу.
   useEffect(() => {
@@ -122,7 +190,8 @@ export default function Modal({
     const prev = document.activeElement as HTMLElement | null;
     const el = modalRef.current;
     const list = () => el ? Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((n) => n.offsetParent !== null) : [];
-    const raf = requestAnimationFrame(() => list()[0]?.focus());
+    const raf = requestAnimationFrame(() => { if (isTopmost()) list()[0]?.focus(); });
+
     const onKey = (e: KeyboardEvent) => {
       if (!isTopmost()) return;
       if (e.key === 'Escape') { e.stopPropagation(); onCloseRef.current(); return; }
@@ -135,7 +204,7 @@ export default function Modal({
     };
     document.addEventListener('keydown', onKey);
     return () => { cancelAnimationFrame(raf); document.removeEventListener('keydown', onKey); prev?.focus?.(); };
-  }, [isOpen]);
+  }, [isOpen, isTopmost]);
 
   // Enter → onOk.
   useEffect(() => {
@@ -152,7 +221,7 @@ export default function Modal({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [isOpen, onOk, canSubmit, showOk]);
+  }, [isOpen, onOk, canSubmit, showOk, isTopmost]);
 
   if (!isOpen) return null;
 
@@ -162,38 +231,29 @@ export default function Modal({
     ? <AclField id={field.acl ?? ''} edit={field.aclEdit} label={field.label}>{field.content}</AclField>
     : field.content;
 
-  // Раскладка полей с учётом span и коллизий.
-  const grid: (React.ReactNode | null)[][] = Array.from({ length: rows }, () => Array(columns).fill(null));
-  const occupied: boolean[][] = Array.from({ length: rows }, () => Array(columns).fill(false));
-  const placedFields = new Map<string, ModalField>();
-  visibleFields.forEach((field) => {
-    const { row: r, col: c } = field;
-    if (r < 0 || c < 0 || r >= rows || c >= columns) return;
-    const spanR = Math.min(field.rowspan || 1, rows - r);
-    const spanC = Math.min(field.colspan || 1, columns - c);
-    for (let dr = 0; dr < spanR; dr++) for (let dc = 0; dc < spanC; dc++) if (occupied[r + dr][c + dc]) return;
-    grid[r][c] = contentOf(field);
-    placedFields.set(`${r}-${c}`, field);
-    for (let dr = 0; dr < spanR; dr++) for (let dc = 0; dc < spanC; dc++) occupied[r + dr][c + dc] = true;
-  });
+  const { placed, rowCount } = layoutFields(visibleFields, columns, rows);
+  // Fullscreen — одна колонка в порядке чтения (row, col), а не в порядке массива.
+  const ordered = fullscreen
+    ? [...placed].sort((a, b) => a.row - b.row || a.col - b.col)
+    : placed;
 
-  const effectiveColumns = fullscreen ? 1 : columns;
-  const gridToRender = fullscreen ? visibleFields.map((f) => [contentOf(f)]) : grid;
+  const effectiveColumns = fullscreen ? 1 : Math.max(1, columns);
+  const renderRowCount = fullscreen ? ordered.length : rowCount;
   const showFooter = showOk || showCancel;
-
-  const singleRow = gridToRender.length === 1;
+  const singleRow = renderRowCount === 1;
   const fill = bodyOverflow === 'hidden' && (!fullscreen || singleRow);
-  const templateRows = rowSizes && !fullscreen && rowSizes.length === gridToRender.length
+
+  const templateRows = rowSizes && !fullscreen && rowSizes.length === renderRowCount
     ? rowSizes.map((s) => (typeof s === 'number' ? `${s}px` : s)).join(' ')
     : fill && singleRow
       ? 'minmax(0, 1fr)'
-      : `repeat(${gridToRender.length}, auto)`;
+      : `repeat(${Math.max(1, renderRowCount)}, auto)`;
 
   return (
     <div
       ref={modalRef} data-modal="true" role="dialog" aria-modal="true" aria-labelledby={titleId}
       style={{
-        position: 'fixed', inset: 0, zIndex: 1000,
+        position: 'fixed', inset: 0, zIndex,
         backgroundColor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(4px)',
         display: 'flex', alignItems: fullscreen ? 'stretch' : 'center', justifyContent: 'center',
         animation: 'modalFadeIn 0.2s ease',
@@ -226,6 +286,7 @@ export default function Modal({
             <IcoX s={18} />
           </button>
         </div>
+
         <div
           style={{
             padding: 20, overflowY: fill ? 'hidden' : 'auto', overscrollBehavior: 'contain',
@@ -242,26 +303,25 @@ export default function Modal({
             gridTemplateRows: templateRows, gap: 12,
             ...(fill ? { flex: 1, minHeight: 0 } : null),
           }}>
-            {gridToRender.map((row, ri) =>
-              row.map((cell, ci) => {
-                if (cell === null || cell === undefined) return null;
-                const field = fullscreen ? visibleFields[ri] : placedFields.get(`${ri}-${ci}`);
-                const rowspan = fullscreen ? 1 : field?.rowspan || 1;
-                const colspan = fullscreen ? 1 : field?.colspan || 1;
-                return (
-                  <div key={`${ri}-${ci}`} style={{
-                    gridRow: `${ri + 1} / span ${rowspan}`, gridColumn: `${ci + 1} / span ${colspan}`,
-                    display: 'flex', flexDirection: 'column', minHeight: 0,
-                    alignSelf: fullscreen ? 'stretch' : rowAlign?.[ri] ?? 'end',
-                  }}>
-                    {field?.required && <span style={{ color: t.danger, fontSize: 12, fontWeight: 600, marginRight: 4 }}>*</span>}
-                    {cell}
-                  </div>
-                );
-              }),
-            )}
+            {ordered.map((p, i) => {
+              const rowIdx = fullscreen ? i : p.row;
+              const colIdx = fullscreen ? 0 : p.col;
+              const rs = fullscreen ? 1 : p.rowSpan;
+              const cs = fullscreen ? 1 : p.colSpan;
+              return (
+                <div key={`${p.field.row}:${p.field.col}:${i}`} style={{
+                  gridRow: `${rowIdx + 1} / span ${rs}`, gridColumn: `${colIdx + 1} / span ${cs}`,
+                  display: 'flex', flexDirection: 'column', minHeight: 0,
+                  alignSelf: fullscreen ? 'stretch' : rowAlign?.[rowIdx] ?? 'end',
+                }}>
+                  {p.field.required && <span style={{ color: t.danger, fontSize: 12, fontWeight: 600, marginRight: 4 }}>*</span>}
+                  {contentOf(p.field)}
+                </div>
+              );
+            })}
           </div>
         </div>
+
         {showFooter && (
           <div style={{
             padding: '12px 20px', borderTop: `1px solid ${t.border}`,
@@ -302,6 +362,7 @@ export default function Modal({
           </div>
         )}
       </div>
+
       <style>{`
         @keyframes modalFadeIn { from { opacity: 0 } to { opacity: 1 } }
         @keyframes modalScaleIn { from { transform: scale(0.94); opacity: 0 } to { transform: scale(1); opacity: 1 } }

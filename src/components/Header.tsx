@@ -10,9 +10,9 @@
 //  • Drawer-шапка: padding 14px 16px → 6px 8px 6px 12px, minHeight 48, логотип 26.
 //
 // ИЗМЕНЕНИЯ (Блок 3):
-//  • ThemeSwitcher compact stretch: padding '10px 0' → '6px 0'.
+//  • ThemeSwitcher compact stretch: padding '10px 0' → '0'.
 //  • Блок темы в мобильном drawer: padding 14 → '8px 12px', gap 8 → 6,
-//    minButtonHeight 44 → 40.
+//    minButtonHeight 44 → 15.
 //
 // Ранее:
 //  • showNavigation=false убирает всю навигацию.

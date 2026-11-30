@@ -1,13 +1,23 @@
+// AppContext.tsx - UI Kit
 // AppContext.tsx — единый контекст приложения: адаптивность + персистентные
 // настройки + авторизация + HTTP-клиент для useFetch + базовые стили + ACL.
 //
 // ИЗМЕНЕНИЯ:
-//  • (Блок 2) BoundPageLayoutProps расширяется пропом 'mergeMobileHeader' и
+//  • BoundPageLayoutProps включает 'allowFullscreen' и пробрасывает его в
+//    PageLayout: кнопка полноэкранного режима стала доступна сервисам,
+//    созданным через createAppModule (раньше проп существовал только у
+//    «сырого» PageLayout и был недостижим из модуля).
+//  • Опция refreshOn реализована: 'focus' и 'visibility' тихо сверяют сессию
+//    (GET endpoints.me) при возврате в окно/вкладку. Троттлинг 15 с, только
+//    для вошедшего пользователя — гости не получают поток 401.
+//    Если бэкенд сбросил сессию, interceptor обнулит user и guards уведут
+//    на страницу входа без ручного обновления страницы.
+//
+// Ранее:
+//  • BoundPageLayoutProps расширяется пропом 'mergeMobileHeader' и
 //    пробрасывает его в PageLayout: на мобильном при наличии блока
 //    «заголовок + Actions» полноценный Header скрывается, бургер + иконка
 //    сервиса встраиваются в строку заголовка.
-//
-// Ранее:
 //  • isAdmin и AdminRoute удалены: «Администратор» — обычная роль из БД.
 //    Остался webAdmin (env-учётка) — он обходит любые проверки прав.
 //  • AclLayer прокидывает пользователя в AclProvider; onDiscoverResources
@@ -47,8 +57,8 @@ import type { NavTab } from '../components/Nav';
 import { AclProvider, canView, registerResource, type AclGrants, type AclResource } from '../acl';
 
 /* ───────────────────────── Media queries ───────────────────────── */
-
 const mqlCache = new Map<string, MediaQueryList>();
+
 function getMQL(query: string): MediaQueryList | null {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null;
   let mql = mqlCache.get(query);
@@ -70,7 +80,6 @@ export function useMediaQuery(query: string): boolean {
 }
 
 /* ───────────────────────── Адаптивность ───────────────────────── */
-
 export interface ResponsiveConfig {
   /** Верхняя граница мобильного диапазона, px. @default 640 */
   mobileBreakpoint?: number;
@@ -111,6 +120,7 @@ function ResponsiveLayer({
   const hoverQ = useMediaQuery('(hover: hover)');
   const touchQ = useMediaQuery('(pointer: coarse)');
   const reducedQ = useMediaQuery('(prefers-reduced-motion: reduce)');
+
   const value = useMemo<ResponsiveValue>(() => {
     if (forceMode) {
       const m = forceMode === 'mobile', t = forceMode === 'tablet';
@@ -126,6 +136,7 @@ function ResponsiveLayer({
       hasHover: hoverQ, isTouch: touchQ, prefersReducedMotion: reducedQ,
     };
   }, [mobileQ, tabletQ, hoverQ, touchQ, reducedQ, forceMode]);
+
   return <ResponsiveCtx.Provider value={value}>{children}</ResponsiveCtx.Provider>;
 }
 
@@ -141,7 +152,6 @@ export function AppProvider({ children, ...cfg }: AppProviderProps) {
 }
 
 /* ───────────────────────── Персистентные настройки ───────────────────────── */
-
 export interface SettingDef<T> {
   default: T;
   validate?: (value: unknown) => boolean;
@@ -182,6 +192,7 @@ export function usePersistentState<T>(
 ): [T, Dispatch<SetStateAction<T>>] {
   const optsRef = useRef(options); optsRef.current = options;
   const initialRef = useRef(initial); initialRef.current = initial;
+
   const read = useCallback((): T => {
     if (typeof window === 'undefined') return initialRef.current;
     try {
@@ -193,10 +204,13 @@ export function usePersistentState<T>(
       return parsed;
     } catch { return initialRef.current; }
   }, [key]);
+
   const [value, setValue] = useState<T>(read);
+
   useEffect(() => {
     try { window.localStorage.setItem(key, (optsRef.current.serialize ?? defaultSerialize)(value)); } catch { /* ignore */ }
   }, [key, value]);
+
   const syncTabs = options.syncTabs ?? true;
   useEffect(() => {
     if (!syncTabs || typeof window === 'undefined') return;
@@ -204,11 +218,11 @@ export function usePersistentState<T>(
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }, [key, syncTabs, read]);
+
   return [value, setValue];
 }
 
 /* ───────────────────────── Типы модуля ───────────────────────── */
-
 export interface BaseUser {
   userId: number; username: string; name: string; surname: string;
   /** Env-учётка: обходит любые проверки прав. */
@@ -276,6 +290,14 @@ export interface AppModuleOptions<TUser extends BaseUser, S extends SettingsSche
   /** HTTP-клиент модуля: auth И useFetch внутри AppProvider. @default axios */
   axiosInstance?: AxiosInstance;
   endpoints?: Partial<AuthEndpoints>;
+  /**
+   * Когда тихо сверять сессию (GET endpoints.me) без спиннера:
+   *  • 'focus'      — окно получило фокус;
+   *  • 'visibility' — вкладка снова стала видимой.
+   * Троттлинг 15 с; только для вошедшего пользователя. Если сессия сброшена
+   * на сервере, interceptor обнулит user и guards уведут на страницу входа.
+   * @default []
+   */
   refreshOn?: ReadonlyArray<'focus' | 'visibility'>;
   messages?: Partial<typeof DEFAULT_MESSAGES>;
   settings?: S;
@@ -304,8 +326,14 @@ export interface ModuleProviderProps {
   endpoints?: Partial<AuthEndpoints>;
 }
 
+/**
+ * Пропсы привязанного PageLayout.
+ * allowFullscreen доступен сервисам: кнопка полноэкранного режима рядом
+ * с заголовком страницы (рендерится, когда есть title или actions).
+ */
 export type BoundPageLayoutProps = Pick<
-  PageLayoutProps, 'title' | 'actions' | 'children' | 'padding' | 'paddingBottom' | 'mergeMobileHeader'  // ← ДОБАВЛЕНО: 'mergeMobileHeader'
+  PageLayoutProps,
+  'title' | 'actions' | 'children' | 'padding' | 'paddingBottom' | 'mergeMobileHeader' | 'allowFullscreen'
 >;
 
 const DEFAULT_ENDPOINTS: AuthEndpoints = {
@@ -320,8 +348,10 @@ const DEFAULT_MESSAGES = {
   changePasswordFailed: 'Не удалось сменить пароль',
 };
 
-/* ───────────────────────── Фабрика модуля ───────────────────────── */
+/** Минимальный интервал между фоновыми сверками сессии, мс. */
+const SESSION_RECHECK_MIN_MS = 15_000;
 
+/* ───────────────────────── Фабрика модуля ───────────────────────── */
 /**
  * Создаёт модуль приложения: AppProvider (auth + ACL + UI + настройки +
  * адаптивность + HTTP-клиент + базовые стили), хуки useApp/useAuth/useUI,
@@ -340,8 +370,11 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       defaultPerPage: defPerPage = 50, mobileBreakpoint = 640,
       loginPath = '/login', homePath = '/', noAccess,
     } = options;
+
     const msg = { ...DEFAULT_MESSAGES, ...messages };
     const settingsEntries = Object.entries(settings ?? {}) as [string, SettingDef<any>][];
+    const refreshOnFocus = refreshOn.includes('focus');
+    const refreshOnVisibility = refreshOn.includes('visibility');
 
     const AuthContext = createContext<AuthContextType<TUser> | undefined>(undefined);
     const UIContext = createContext<(BaseUIState & SettingValues<S> & SettingSetters<S>) | undefined>(undefined);
@@ -350,9 +383,16 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     const AuthProvider = ({ children, axiosInstance = defaultAxios, endpoints: override }: ModuleProviderProps) => {
       const endpoints = useMemo<AuthEndpoints>(
         () => ({ ...DEFAULT_ENDPOINTS, ...defaultEndpoints, ...override }), [override]);
+
       const [user, setUser] = useState<TUser | null>(null);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState<string | null>(null);
+
+      // Актуальный пользователь без пересборки подписок на focus/visibility.
+      const userRef = useRef<TUser | null>(null);
+      userRef.current = user;
+      const lastRecheckRef = useRef(0);
+
       const fetchUser = useCallback(async (silent = false) => {
         if (!silent) { setLoading(true); setError(null); }
         try {
@@ -366,24 +406,57 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           if (!silent) setLoading(false);
         }
       }, [axiosInstance, endpoints.me]);
-      useEffect(() => { void fetchUser(); }, [fetchUser]);
+
+      useEffect(() => {
+        lastRecheckRef.current = Date.now();
+        void fetchUser();
+      }, [fetchUser]);
+
       useEffect(() => {
         const id = axiosInstance.interceptors.response.use(
           (r) => r,
           (err: AxiosError) => { if (err.response?.status === 401) setUser(null); return Promise.reject(err); });
         return () => { axiosInstance.interceptors.response.eject(id); };
       }, [axiosInstance]);
+
+      /* ── refreshOn: фоновая сверка сессии при возврате в окно/вкладку ── */
+      useEffect(() => {
+        if ((!refreshOnFocus && !refreshOnVisibility) || typeof window === 'undefined') return;
+
+        const recheck = () => {
+          // Гостя не дёргаем: /me вернёт 401 и создаст лишний шум.
+          if (!userRef.current) return;
+          if (document.visibilityState !== 'visible') return;
+          const now = Date.now();
+          if (now - lastRecheckRef.current < SESSION_RECHECK_MIN_MS) return;
+          lastRecheckRef.current = now;
+          void fetchUser(true);
+        };
+
+        const onFocus = () => recheck();
+        const onVisibility = () => { if (document.visibilityState === 'visible') recheck(); };
+
+        if (refreshOnFocus) window.addEventListener('focus', onFocus);
+        if (refreshOnVisibility) document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+          if (refreshOnFocus) window.removeEventListener('focus', onFocus);
+          if (refreshOnVisibility) document.removeEventListener('visibilitychange', onVisibility);
+        };
+      }, [fetchUser]);
+
       const login = useCallback(async (username: string, password: string) => {
         setError(null);
         try {
           const res = await axiosInstance.post<{ user: TUser }>(endpoints.login, { username, password });
           setUser(res.data.user);
+          lastRecheckRef.current = Date.now();
         } catch (err) {
           const e = err as AxiosError;
           setError(e.response?.status === 401 ? msg.invalidCredentials : msg.loginFailed);
           throw err;
         }
       }, [axiosInstance, endpoints.login]);
+
       const logout = useCallback(async () => {
         setError(null);
         try {
@@ -391,8 +464,14 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           await axiosInstance.post(endpoints.logout);
         } catch { /* ignore */ } finally { setUser(null); }
       }, [axiosInstance, endpoints.logout, endpoints.sessionEnd]);
-      const refreshUser = useCallback(async () => { await fetchUser(true); }, [fetchUser]);
+
+      const refreshUser = useCallback(async () => {
+        lastRecheckRef.current = Date.now();
+        await fetchUser(true);
+      }, [fetchUser]);
+
       const clearError = useCallback(() => setError(null), []);
+
       const changePassword = useCallback(async (oldPassword: string, newPassword: string) => {
         try {
           await axiosInstance.post(endpoints.changePassword, { oldPassword, newPassword });
@@ -401,9 +480,11 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           throw new Error(e.response?.data?.error ?? msg.changePasswordFailed);
         }
       }, [axiosInstance, endpoints.changePassword]);
+
       const value = useMemo<AuthContextType<TUser>>(
         () => ({ user, loading, error, login, logout, refreshUser, clearError, changePassword }),
         [user, loading, error, login, logout, refreshUser, clearError, changePassword]);
+
       return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
     };
 
@@ -418,8 +499,10 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         { validate: oneOf('horizontal', 'vertical') });
       const [perPage, setPerPage] = usePersistentState<number>(`${storagePrefix}-per-page`, defaultPerPage,
         { validate: (v) => typeof v === 'number' && Number.isInteger(v) && v > 0 });
+
       const extraValues: Record<string, unknown> = {};
       const extraSetters: Record<string, unknown> = {};
+
       // Схема фиксирована при создании модуля → порядок хуков стабилен.
       for (const [key, def] of settingsEntries) {
         // eslint-disable-next-line react-hooks/rules-of-hooks
@@ -428,10 +511,12 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         extraValues[key] = v;
         extraSetters[setterName(key)] = setV;
       }
+
       const value = useMemo(
         () => ({ theme, layout, perPage, setTheme, setLayout, setPerPage, ...extraValues, ...extraSetters }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [theme, layout, perPage, ...Object.values(extraValues)]);
+
       return <UIContext.Provider value={value as BaseUIState & SettingValues<S> & SettingSetters<S>}>{children}</UIContext.Provider>;
     };
 
@@ -440,11 +525,13 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       if (!ctx) throw new Error('useAuth must be used within AppProvider');
       return ctx;
     };
+
     const useUI = (): BaseUIState & SettingValues<S> & SettingSetters<S> => {
       const ctx = useContext(UIContext);
       if (!ctx) throw new Error('useUI must be used within AppProvider');
       return ctx;
     };
+
     /** Auth + UI + настройки одним объектом (мемоизирован). */
     const useApp = (): AppContextType<TUser, S> => {
       const auth = useAuth();
@@ -479,12 +566,14 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         У вас нет доступных разделов.<br />Обратитесь к администратору для назначения роли.
       </div>
     );
+
     const ProtectedRoute = ({ children, redirectTo = loginPath }: { children?: ReactNode; redirectTo?: string }) => {
       const { user, loading } = useAuth();
       if (loading) return null;
       if (!user) return <Navigate to={redirectTo} replace />;
       return <>{children ?? <Outlet />}</>;
     };
+
     /** Guard по ресурсу: гость → login, нет права → home. */
     const AclRoute = ({ id, children, redirectTo = loginPath, forbiddenRedirectTo = homePath }:
       { id: string; children?: ReactNode; redirectTo?: string; forbiddenRedirectTo?: string }) => {
@@ -494,6 +583,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       if (!canView(user, id)) return <Navigate to={forbiddenRedirectTo} replace />;
       return <>{children ?? <Outlet />}</>;
     };
+
     const WebAdminRoute = ({ children, redirectTo = loginPath, forbiddenRedirectTo = homePath }:
       { children?: ReactNode; redirectTo?: string; forbiddenRedirectTo?: string }) => {
       const { user, loading } = useAuth();
@@ -502,6 +592,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       if (!user.webAdmin) return <Navigate to={forbiddenRedirectTo} replace />;
       return <>{children ?? <Outlet />}</>;
     };
+
     const TabGuard = ({ tabId, children, redirectTo }: { tabId: string; children: ReactNode; redirectTo?: string }) => {
       const { user, loading } = useAuth();
       if (loading) return null;
@@ -512,12 +603,15 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     };
 
     /* ── Привязанный PageLayout ── */
-    const BoundPageLayout = ({ title, actions, children, padding, paddingBottom, mergeMobileHeader }: BoundPageLayoutProps) => {  // ← ДОБАВЛЕНО: mergeMobileHeader
+    const BoundPageLayout = ({
+      title, actions, children, padding, paddingBottom, mergeMobileHeader, allowFullscreen,
+    }: BoundPageLayoutProps) => {
       const { user, logout, changePassword, refreshUser, theme, layout, setTheme, setLayout } = useApp();
       const [profileOpen, setProfileOpen] = useState(false);
       const canSeeProfile = !!profile && (profile.canSee?.(user) ?? (!!user && !user.webAdmin));
       const ProfileModal = profile?.Modal;
       const showNavigation = showNavigationFor?.(user) ?? true;
+
       // Пункты навигации объявляют себя ресурсами kind='header'.
       useEffect(() => {
         for (const tab of tabs) {
@@ -527,6 +621,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           }
         }
       }, []);
+
       // Смена пароля: клиент, эндпоинт и текст ошибки — из auth-слоя модуля.
       // После успеха тихо сверяем сессию: если бэкенд её сбросил при смене
       // пароля, interceptor обнулит user и guards уведут на страницу входа.
@@ -540,6 +635,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           : undefined,
         ...(headerProps ?? {}),
       }), [allowPasswordChange, changePassword, refreshUser]);
+
       return (
         <>
           <PageLayout
@@ -549,12 +645,14 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
             theme={theme} onThemeChange={setTheme}
             layout={layout} onLayoutChange={setLayout}
             showNavigation={showNavigation}
-            mergeMobileHeader={mergeMobileHeader}   // ← ДОБАВЛЕНО
+            mergeMobileHeader={mergeMobileHeader}
+            allowFullscreen={allowFullscreen}
             onProfileClick={canSeeProfile ? () => setProfileOpen(true) : undefined}
             title={title} actions={actions} padding={padding} paddingBottom={paddingBottom}
           >
             {children}
           </PageLayout>
+
           {canSeeProfile && ProfileModal && (
             <ProfileModal theme={themes[theme]} isOpen={profileOpen} onClose={() => setProfileOpen(false)} user={user} />
           )}
