@@ -432,3 +432,16 @@ export const RolisIcon = ({ s, size, ...p }: IconProps) => {
     </svg>
   );
 };
+
+/** Логотип сервиса: буква «L» со звёздочкой-искрой. */
+export const LesLsIcon = ({ s, size = 18, ...p }: IconProps) => {
+  const d = s ?? size;
+  return (
+    <svg width={d} height={d} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" {...p}>
+      {/* Буква L */}
+      <path d="M5 3h4v13.5h5v4H5V3Z" />
+      {/* Искра над правым плечом */}
+      <path d="M17.25 1l1.56 3.69L22.5 6.25l-3.69 1.56-1.56 3.69-1.56-3.69L12 6.25l3.69-1.56L17.25 1Z" />
+    </svg>
+  );
+};
