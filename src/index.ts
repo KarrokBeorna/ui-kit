@@ -85,6 +85,9 @@ export {
   useDebouncedValue, useResizeObserver, useBodyScrollLock, useStyleTag,
   useIsoLayoutEffect, watchLayout,
   useScrollGuard, useFullscreen, useHistoryBackClose,
+  // ИЗМЕНЕНИЕ: клиент для ручных запросов (мутации вне useFetch) — та же
+  // цепочка, что у useFetch: клиент модуля из AppProvider, иначе глобальный.
+  useHttpClient,
 } from './hooks';
 export type { UseFetchOptions, UseFetchResult, UseAutoRefreshOptions, UseAutofocusOptions, ScrollGuardResult, UseFullscreenResult } from './hooks';
 

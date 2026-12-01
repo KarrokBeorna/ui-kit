@@ -2,6 +2,10 @@
 // hooks.ts — публичные хуки общего назначения + внутренние утилиты библиотеки.
 //
 // ИЗМЕНЕНИЯ:
+//  • useHttpClient — хук для ручных запросов (мутации вне useFetch):
+//    та же цепочка клиента, что у useFetch (options.client → клиент модуля
+//    из AppProvider → глобальный axios). Ручные вызовы идут через те же
+//    интерцепторы, что и авторизация.
 //  • useBodyScrollLock — счётчик вложенных блокировок: закрытие внешнего
 //    оверлея больше не разблокирует скролл под внутренним (+ компенсация
 //    ширины скроллбара, чтобы страница не «прыгала»).
@@ -33,6 +37,23 @@ import axios, { type AxiosInstance } from 'axios';
  * null → глобальный axios. Позволяет useFetch работать тем же клиентом, что и auth.
  */
 export const FetchClientContext = createContext<AxiosInstance | null>(null);
+
+/**
+ * HTTP-клиент для ручных запросов (мутации вне useFetch).
+ * Цепочка та же, что у useFetch: options.client → клиент модуля (AppProvider)
+ * → глобальный axios. Все ручные вызовы (POST/PUT/DELETE) идут через те же
+ * интерцепторы (например, 401 → обнуление пользователя), что и авторизация.
+ *
+ * @example
+ * const http = useHttpClient();
+ * await http.put('/api/roles/5', payload);
+ *
+ * @param client явный клиент — приоритетнее клиент модуля и глобального.
+ */
+export function useHttpClient(client?: AxiosInstance): AxiosInstance {
+  const ctxClient = useContext(FetchClientContext);
+  return client ?? ctxClient ?? axios;
+}
 
 /* ───────────────────────── Инъекция стилей ───────────────────────── */
 /** Идемпотентно инжектит <style id> в <head> (без отдельных CSS-файлов). */
@@ -82,7 +103,6 @@ export function watchLayout(el: HTMLElement, cb: () => void): () => void {
 let scrollLockCount = 0;
 let scrollLockPrevOverflow = '';
 let scrollLockPrevPadding = '';
-
 /**
  * Блокирует прокрутку body, пока активен хотя бы один оверлей.
  * Вложенные модалки/дроверы/bottom-sheet считаются счётчиком: исходный
@@ -113,7 +133,6 @@ export function useBodyScrollLock(active: boolean): void {
 /** Базовый z-index модалок. Каждый следующий оверлей выше на OVERLAY_Z_STEP. */
 export const OVERLAY_BASE_Z = 1000;
 export const OVERLAY_Z_STEP = 10;
-
 let overlaySeq = 0;
 const overlayStack: number[] = [];
 const overlaySubscribers = new Set<() => void>();
@@ -137,7 +156,6 @@ export function useOverlayLayer(isOpen: boolean): OverlayLayer {
   const idRef = useRef(0);
   if (idRef.current === 0) idRef.current = ++overlaySeq;
   const [layer, setLayer] = useState({ zIndex: OVERLAY_BASE_Z, depth: 0 });
-
   useEffect(() => {
     const id = idRef.current;
     const sync = () => {
@@ -157,18 +175,15 @@ export function useOverlayLayer(isOpen: boolean): OverlayLayer {
       if (i !== -1) { overlayStack.splice(i, 1); notifyOverlayStack(); }
     };
   }, [isOpen]);
-
   const isTopmost = useCallback(
     () => overlayStack[overlayStack.length - 1] === idRef.current,
     [],
   );
-
   return { zIndex: layer.zIndex, depth: layer.depth, isTopmost };
 }
 
 /* ───────────────────────── Оверлеи / авто-refresh ───────────────────────── */
 const OVERLAY_SELECTORS = '[data-modal="true"],[data-dropdown="true"],[role="dialog"],[aria-modal="true"],dialog[open]';
-
 /** Открыт ли сейчас модал / дропдаун / любой другой оверлей. */
 export function isOverlayOpen(): boolean {
   return typeof document !== 'undefined' && !!document.querySelector(OVERLAY_SELECTORS);
@@ -182,7 +197,6 @@ export interface UseAutoRefreshOptions {
   /** Случайный джиттер [0, jitterMs] — против синхронных залпов. @default 1000 */
   jitterMs?: number;
 }
-
 /** Периодически вызывает refetch, пока вкладка видима и нет оверлеев. */
 export function useAutoRefresh(
   refetch: () => void | Promise<void>,
@@ -209,7 +223,6 @@ export interface UseAutofocusOptions {
   /** Внешняя пауза. */
   paused?: boolean;
 }
-
 /** Возвращает фокус на input, если нет оверлеев/контекстного меню и (опц.) никто не печатает. */
 export function useAutofocus(
   inputRef: RefObject<HTMLInputElement | null>,
@@ -328,9 +341,7 @@ export interface FetchErrorInfo {
   status: number | null;
 }
 type FetchErrorHandler = (message: string, info: FetchErrorInfo) => void;
-
 let fetchErrorHandler: FetchErrorHandler | null = null;
-
 /**
  * Глобальный показ ошибок загрузки. FeedbackProvider регистрирует тосты —
  * страницам не нужно читать error вручную. Возвращает функцию отписки.
@@ -339,7 +350,6 @@ export function setFetchErrorHandler(handler: FetchErrorHandler | null): () => v
   fetchErrorHandler = handler;
   return () => { if (fetchErrorHandler === handler) fetchErrorHandler = null; };
 }
-
 /** Разбор ошибки запроса в понятное сообщение + HTTP-статус. */
 export function describeFetchError(e: unknown): { message: string; status: number | null } {
   if (axios.isAxiosError(e)) {
@@ -377,7 +387,6 @@ export interface UseFetchOptions<T> {
   /** Не показывать ошибку глобально (тостом). @default false */
   silent?: boolean;
 }
-
 export interface UseFetchResult<T> {
   data: T | null;
   loading: boolean;
@@ -387,7 +396,6 @@ export interface UseFetchResult<T> {
   /** Принудительный запрос без дебаунса; отменяет текущий in-flight. */
   refetch: () => Promise<void>;
 }
-
 function serializeParams(params?: Record<string, any> | URLSearchParams | null): string {
   if (!params) return '';
   if (params instanceof URLSearchParams) return params.toString();
@@ -402,13 +410,11 @@ function serializeParams(params?: Record<string, any> | URLSearchParams | null):
   }
   return parts.join('&');
 }
-
 function isAbortError(e: unknown): boolean {
   if (axios.isCancel(e)) return true;
   const a = e as any;
   return !!a && (a.code === 'ERR_CANCELED' || a.name === 'AbortError' || a.name === 'CanceledError');
 }
-
 /**
  * GET-запрос с защитой от гонок, отменой in-flight, дебаунсом и состоянием загрузки.
  * Клиент: options.client → FetchClientContext (createAppModule) → axios.
@@ -426,17 +432,14 @@ export function useFetch<T = any>(
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<number | null>(null);
-
   const reqIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const paramsRef = useRef(params); paramsRef.current = params;
   const selectRef = useRef(select); selectRef.current = select;
   const initialRef = useRef(initialData); initialRef.current = initialData;
   const silentRef = useRef(silent); silentRef.current = silent;
-
   const paramsKey = serializeParams(params);
   const urlKey = url ?? '';
-
   const fetchData = useCallback(async (signal?: AbortSignal) => {
     if (!urlKey) return;
     const reqId = ++reqIdRef.current;
@@ -456,7 +459,6 @@ export function useFetch<T = any>(
       if (reqId === reqIdRef.current) setLoading(false);
     }
   }, [urlKey, http]);
-
   const firstRun = useRef(true);
   useEffect(() => {
     abortRef.current?.abort();
@@ -478,7 +480,6 @@ export function useFetch<T = any>(
     run();
     return () => controller.abort();
   }, [url, paramsKey, debounceMs, skip, resetOnNull, fetchData]);
-
   const refetch = useCallback(async () => {
     if (!url) return;
     abortRef.current?.abort();
@@ -486,7 +487,6 @@ export function useFetch<T = any>(
     abortRef.current = controller;
     await fetchData(controller.signal);
   }, [url, fetchData]);
-
   return { data, loading, error, status, refetch };
 }
 
@@ -503,7 +503,6 @@ export interface ScrollGuardResult {
   /** Сброс состояния. */
   reset: () => void;
 }
-
 /**
  * Отличает скролл-жест от тапа: если вертикальное/горизонтальное смещение
  * между pointerdown и pointerup превышает threshold, жест считается скроллом.
@@ -513,29 +512,24 @@ export interface ScrollGuardResult {
 export function useScrollGuard(threshold = 10): ScrollGuardResult {
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
   const scrolling = useRef(false);
-
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     if (e.pointerType !== 'touch') return;
     start.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
     scrolling.current = false;
   }, []);
-
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     if (!start.current || e.pointerId !== start.current.id) return;
     const dx = Math.abs(e.clientX - start.current.x);
     const dy = Math.abs(e.clientY - start.current.y);
     if (dx > threshold || dy > threshold) scrolling.current = true;
   }, [threshold]);
-
   const onPointerUp = useCallback((e: React.PointerEvent) => {
     if (e.pointerId !== start.current?.id) return;
     // Не сбрасываем сразу — даём прочитать состояние в обработчиках клика/фокуса
     requestAnimationFrame(() => { scrolling.current = false; start.current = null; });
   }, []);
-
   const isScrolling = useCallback(() => scrolling.current, []);
   const reset = useCallback(() => { scrolling.current = false; start.current = null; }, []);
-
   return { onPointerDown, onPointerMove, onPointerUp, isScrolling, reset };
 }
 
@@ -552,14 +546,12 @@ export interface UseFullscreenResult {
   /** Переключить. */
   toggle: () => Promise<void>;
 }
-
 /** Текущий fullscreen-элемент с учётом префиксов (Safari/iOS). */
 function currentFullscreenElement(): Element | null {
   if (typeof document === 'undefined') return null;
   const d = document as any;
   return document.fullscreenElement ?? d.webkitFullscreenElement ?? d.msFullscreenElement ?? null;
 }
-
 /**
  * Управление полноэкранным режимом браузера (скрывает адресную строку,
  * нижнюю навигацию и вкладки). Состояние синхронизируется с реальным,
@@ -567,12 +559,10 @@ function currentFullscreenElement(): Element | null {
  */
 export function useFullscreen(): UseFullscreenResult {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => !!currentFullscreenElement());
-
   const isSupported = typeof document !== 'undefined' && (() => {
     const el = document.documentElement as any;
     return !!(el.requestFullscreen ?? el.webkitRequestFullscreen ?? el.msRequestFullscreen);
   })();
-
   const enter = useCallback(async () => {
     if (typeof document === 'undefined') return;
     const el = document.documentElement as any;
@@ -581,7 +571,6 @@ export function useFullscreen(): UseFullscreenResult {
     try { await rfs.call(el); } catch { /* ignore */ }
     setIsFullscreen(!!currentFullscreenElement());
   }, []);
-
   const exit = useCallback(async () => {
     if (typeof document === 'undefined') return;
     const doc = document as any;
@@ -591,11 +580,9 @@ export function useFullscreen(): UseFullscreenResult {
     }
     setIsFullscreen(!!currentFullscreenElement());
   }, []);
-
   const toggle = useCallback(async () => {
     if (currentFullscreenElement()) await exit(); else await enter();
   }, [enter, exit]);
-
   useEffect(() => {
     const handler = () => setIsFullscreen(!!currentFullscreenElement());
     handler();
@@ -608,7 +595,6 @@ export function useFullscreen(): UseFullscreenResult {
       document.removeEventListener('MSFullscreenChange', handler);
     };
   }, []);
-
   return { isFullscreen, isSupported, enter, exit, toggle };
 }
 
@@ -625,17 +611,14 @@ let backIgnorePop = 0;
 let backDisarmTimer: number | null = null;
 let backSeq = 0;
 let backListenerInstalled = false;
-
 function armBackEntry(): void {
   if (typeof window === 'undefined' || backArmed) return;
   window.history.pushState({ kbsModal: true }, '');
   backArmed = true;
 }
-
 function cancelBackDisarm(): void {
   if (backDisarmTimer !== null) { window.clearTimeout(backDisarmTimer); backDisarmTimer = null; }
 }
-
 /** Отложенный возврат: StrictMode-повторный mount успевает его отменить. */
 function scheduleBackDisarm(): void {
   cancelBackDisarm();
@@ -648,7 +631,6 @@ function scheduleBackDisarm(): void {
     }
   }, 0);
 }
-
 function installBackListener(): void {
   if (backListenerInstalled || typeof window === 'undefined') return;
   backListenerInstalled = true;
@@ -664,7 +646,6 @@ function installBackListener(): void {
     if (backStack.length > 0) armBackEntry();
   });
 }
-
 /**
  * Интеграция с аппаратной/браузерной кнопкой «Назад»: нажатие закрывает
  * верхнюю модалку вместо перехода на предыдущую страницу.
@@ -678,7 +659,6 @@ export function useHistoryBackClose(isOpen: boolean, onClose: () => void): void 
   onCloseRef.current = onClose;
   const idRef = useRef('');
   if (!idRef.current) idRef.current = `kbs-back-${++backSeq}`;
-
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     installBackListener();
