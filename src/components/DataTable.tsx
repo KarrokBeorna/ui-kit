@@ -1,5 +1,8 @@
 // DataTable.tsx — блок «таблица + пагинация + оверлей загрузки».
-// ИЗМЕНЕНИЕ: проброс пропа stripe (зебра) в Table.
+// ИЗМЕНЕНИЕ: проброс пропса stripe (зебра) в Table.
+// ИЗМЕНЕНИЕ: проброс всех прикладных пропсов Table — rowClassName,
+//   controlled-порядок/видимость колонок, onApplySettings, responsive,
+//   лимиты мобильного заголовка, mobileLabelMaxLines, renderMobile.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Theme } from '../themes/theme';
 import Table, { useSort, type Column, type SortState, type StripeMode, type MobileCardField } from './Table';
@@ -53,16 +56,26 @@ export interface DataTableProps<T extends Record<string, any>> {
   columnMaxWidth?: number;
   /** Заголовок мобильной карточки. */
   mobileTitleRender?: (row: T) => React.ReactNode;
+  /** Максимум строк заголовка мобильной карточки. @default 2 */
+  mobileTitleMaxLines?: number;
+  /** Максимум символов заголовка мобильной карточки. */
+  mobileTitleMaxChars?: number;
   /** Ширина колонки меток в мобильной карточке. */
   mobileLabelMaxWidth?: number;
+  /** Максимум строк метки/значения в мобильной карточке. @default 3 */
+  mobileLabelMaxLines?: number;
   /** Явные поля мобильной карточки. */
   mobileFields?: MobileCardField<T>[];
   /** Действия в мобильной карточке. */
   mobileActions?: (row: T) => React.ReactNode;
+  /** Полностью кастомный мобильный рендер (настройка полей карточки не применяется). */
+  renderMobile?: (data: T[]) => React.ReactNode;
   /** Клик по строке. */
   onRowClick?: (row: T) => void;
   /** Стиль строки. */
   rowStyle?: (row: T) => React.CSSProperties;
+  /** CSS-класс строки. */
+  rowClassName?: (row: T) => string;
   /** Ключ выделенной строки. */
   selectedRowKey?: string | number;
   /** Автообновление. */
@@ -75,15 +88,30 @@ export interface DataTableProps<T extends Record<string, any>> {
   pagination?: Partial<PaginationProps>;
   /** Чередование строк (зебра). Без пропа — настройка пользователя / 'even'. @default true */
   stripe?: boolean | StripeMode;
+  /** Карточки на узком экране. @default true */
+  responsive?: boolean;
+  /** Controlled-порядок колонок. */
+  columnOrder?: string[];
+  /** Controlled-видимость колонок. */
+  visibleColumns?: string[];
+  onColumnOrderChange?: (order: string[]) => void;
+  onVisibleColumnsChange?: (visible: string[]) => void;
+  /** Применить настройки (колонки + зебра) из модалки шестерёнки. */
+  onApplySettings?: (visible: string[], order: string[], stripe?: StripeMode) => void;
 }
 
 /** Таблица со сортировкой, пагинацией и оверлеем загрузки в едином flex-блоке. */
 export default function DataTable<T extends Record<string, any>>({
   theme: t, columns, data, rowKey = 'id', loading = false, perPage, onPerPageChange,
   persistKey, pinnedColumns, stickyRight, initialSort, sortState: extSort, onSortChange,
-  resetKey, columnMaxWidth = 300, mobileTitleRender, mobileLabelMaxWidth, mobileFields, mobileActions,
-  onRowClick, rowStyle, selectedRowKey, refetch, autoRefreshInterval, autoRefreshPaused, pagination,
-  stripe,
+  resetKey, columnMaxWidth = 300,
+  mobileTitleRender, mobileTitleMaxLines, mobileTitleMaxChars,
+  mobileLabelMaxWidth, mobileLabelMaxLines,
+  mobileFields, mobileActions, renderMobile,
+  onRowClick, rowStyle, rowClassName, selectedRowKey,
+  refetch, autoRefreshInterval, autoRefreshPaused, pagination, stripe,
+  responsive, columnOrder, visibleColumns,
+  onColumnOrderChange, onVisibleColumnsChange, onApplySettings,
 }: DataTableProps<T>) {
   const { isMobile } = useResponsive();
   const inner = useSort(data, initialSort ?? []);
@@ -106,10 +134,31 @@ export default function DataTable<T extends Record<string, any>>({
             persistKey={persistKey} pinnedColumns={pinnedColumns} stickyRight={stickyRight}
             sortState={sortState} onSortChange={changeSort} sortable={false}
             loading={false} stripe={stripe}
-            mobileTitleRender={mobileTitleRender} mobileLabelMaxWidth={mobileLabelMaxWidth}
-            mobileFields={mobileFields} mobileActions={mobileActions}
-            onRowClick={onRowClick} rowStyle={rowStyle} selectedRowKey={selectedRowKey}
-            refetch={refetch} autoRefreshInterval={autoRefreshInterval} autoRefreshPaused={autoRefreshPaused}
+            /* controlled-настройки колонок (проброс как есть) */
+            columnOrder={columnOrder}
+            visibleColumns={visibleColumns}
+            onColumnOrderChange={onColumnOrderChange}
+            onVisibleColumnsChange={onVisibleColumnsChange}
+            onApplySettings={onApplySettings}
+            /* мобильный режим */
+            responsive={responsive}
+            mobileTitleRender={mobileTitleRender}
+            mobileTitleMaxLines={mobileTitleMaxLines}
+            mobileTitleMaxChars={mobileTitleMaxChars}
+            mobileLabelMaxWidth={mobileLabelMaxWidth}
+            mobileLabelMaxLines={mobileLabelMaxLines}
+            mobileFields={mobileFields}
+            mobileActions={mobileActions}
+            renderMobile={renderMobile}
+            /* строки / выделение */
+            onRowClick={onRowClick}
+            rowStyle={rowStyle}
+            rowClassName={rowClassName}
+            selectedRowKey={selectedRowKey}
+            /* автообновление */
+            refetch={refetch}
+            autoRefreshInterval={autoRefreshInterval}
+            autoRefreshPaused={autoRefreshPaused}
           />
         )}
         <LoadingOverlay visible={loading} theme={t} />
