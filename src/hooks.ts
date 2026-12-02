@@ -675,3 +675,218 @@ export function useHistoryBackClose(isOpen: boolean, onClose: () => void): void 
     };
   }, [isOpen]);
 }
+
+/**
+ * Возвращает `true`, когда вкладка видима. Используется для паузы поллинга
+ * и автообновления в скрытой вкладке: сетевые запросы не выполняются в фоне,
+ * при возврате на вкладку наблюдение возобновляется. Экономит запросы и батарею.
+ */
+export function usePageVisibility(): boolean {
+  const [visible, setVisible] = useState(() =>
+    typeof document !== 'undefined' ? !document.hidden : true,
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handler = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', handler);
+    handler(); // синхронизируемся при монтировании
+    return () => document.removeEventListener('visibilitychange', handler);
+  }, []);
+
+  return visible;
+}
+
+/**
+ * Дебаунс ФУНКЦИИ, а не значения: возвращает обёртку, откладывающую вызов на
+ * `delayMs`. `cancel()` отменяет отложенный вызов, `flush()` выполняет его немедленно.
+ * Полезно для поиска/фильтрации и любых сценариев, где нужно дебаунсить сам вызов.
+ */
+export function useDebouncedCallback<T extends (...args: any[]) => any>(
+  fn: T,
+  delayMs = 300,
+): ((...args: Parameters<T>) => void) & { cancel: () => void; flush: () => void } {
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const timerRef = useRef<number | null>(null);
+  const argsRef = useRef<Parameters<T> | null>(null);
+
+  const cancel = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const flush = useCallback(() => {
+    if (timerRef.current !== null && argsRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+      fnRef.current(...argsRef.current);
+      argsRef.current = null;
+    }
+  }, []);
+
+  // Сбрасываем таймер при размонтировании.
+  useEffect(() => cancel, [cancel]);
+
+  const debounced = useCallback(
+    (...args: Parameters<T>) => {
+      argsRef.current = args;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+
+      if (delayMs <= 0) {
+        fnRef.current(...args);
+        argsRef.current = null;
+        return;
+      }
+
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        if (argsRef.current) {
+          fnRef.current(...argsRef.current);
+          argsRef.current = null;
+        }
+      }, delayMs);
+    },
+    [delayMs],
+  );
+
+  return Object.assign(debounced, { cancel, flush });
+}
+
+/**
+ * Асинхронная версия `describeFetchError`. Умеет читать серверную ошибку из
+ * `Blob`-ответа: например, при экспорте с `responseType: 'blob'`, когда сервер
+ * вернул ошибку в виде файла. Сначала пытается распарсить текст как JSON
+ * (`error` / `message`), иначе показывает сам текст. Если прочитать не удалось
+ * или тело не является ошибочным ответом — возвращает результат синхронного разбора.
+ */
+export async function describeFetchErrorAsync(
+  e: unknown,
+): Promise<{ message: string; status: number | null }> {
+  if (axios.isAxiosError(e)) {
+    const status = e.response?.status ?? null;
+    const data = e.response?.data;
+
+    if (typeof Blob !== 'undefined' && data instanceof Blob) {
+      try {
+        const text = await data.text();
+        if (text) {
+          try {
+            const json = JSON.parse(text);
+            if (json && typeof json === 'object') {
+              const serverText =
+                typeof json.error === 'string' ? json.error
+                : typeof json.message === 'string' ? json.message
+                : '';
+              if (serverText && serverText.length <= 200) return { message: serverText, status };
+            }
+          } catch { /* не JSON — показываем текст как есть */ }
+          if (text.length <= 200) return { message: text, status };
+        }
+      } catch { /* не удалось прочитать Blob */ }
+    }
+  }
+  return describeFetchError(e);
+}
+
+export interface UseMutationOptions<TData = any, TArgs extends any[] = any[]> {
+  /** Явный клиент — приоритетнее клиента модуля и глобального axios. */
+  client?: AxiosInstance;
+  /** Не показывать ошибку глобальным обработчиком (тостом). @default false */
+  silent?: boolean;
+  /** Колбэк успеха: показать тост, закрыть модалку и т.п. */
+  onSuccess?: (data: TData) => void;
+  /** Колбэк ошибки, если нужна своя обработка. */
+  onError?: (error: unknown, info: { message: string; status: number | null }) => void;
+  /** Вызывается после успешной мутации (например, `refetch` списка). */
+  refetch?: () => void | Promise<void>;
+  /** Сбрасывать ли `error`/`status` при новом вызове. @default true */
+  resetOnRun?: boolean;
+}
+
+export interface UseMutationResult<TData = any, TArgs extends any[] = any[]> {
+  /** Выполнить мутацию. Возвращает `{ ok, data, error }`. */
+  run: (...args: TArgs) => Promise<{ ok: boolean; data: TData | null; error: unknown }>;
+  /** Данные последнего успешного вызова. */
+  data: TData | null;
+  /** Сообщение об ошибке последнего вызова (через `describeFetchError`). */
+  error: string | null;
+  /** HTTP-статус последней ошибки (или сеть/отмена). */
+  status: number | null;
+  /** Идёт ли мутация. */
+  loading: boolean;
+}
+
+/**
+ * Мутация (POST / PUT / DELETE и т.п.) с состоянием загрузки, автоматической
+ * обработкой ошибок через глобальный обработчик (тост, если не `silent`) и
+ * опциональными колбэками. Избавляет страницы от ручного `try/catch` +
+ * `describeFetchError` и повторяющегося кода.
+ *
+ * Первым аргументом `mutationFn` получает клиент — тот же, что у `useFetch`
+ * и `useHttpClient` (`options.client →` клиент модуля `→` глобальный axios).
+ *
+ * @example
+ * const save = useMutation((client, payload) => client.put('/api/x', payload), {
+ *   refetch: list.refetch,
+ * });
+ * const { ok } = await save.run(payload);
+ * if (ok) { setModalOpen(false); toast.success('Сохранено'); }
+ */
+export function useMutation<TData = any, TArgs extends any[] = any[]>(
+  mutationFn: (client: AxiosInstance, ...args: TArgs) => Promise<TData>,
+  options: UseMutationOptions<TData, TArgs> = {},
+): UseMutationResult<TData, TArgs> {
+  const { client: explicitClient } = options;
+  const ctxClient = useContext(FetchClientContext);
+  const client = explicitClient ?? ctxClient ?? axios;
+
+  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState<TData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<number | null>(null);
+  const runIdRef = useRef(0);
+
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+  const fnRef = useRef(mutationFn);
+  fnRef.current = mutationFn;
+
+  const run = useCallback(
+    async (...args: TArgs) => {
+      const runId = ++runIdRef.current;
+      if (optionsRef.current.resetOnRun !== false) {
+        setError(null);
+        setStatus(null);
+      }
+      setLoading(true);
+      try {
+        const result = await fnRef.current(client, ...args);
+        if (runId !== runIdRef.current) return { ok: false, data: null, error: null };
+        setData(result);
+        setLoading(false);
+        optionsRef.current.onSuccess?.(result);
+        if (optionsRef.current.refetch) await optionsRef.current.refetch();
+        return { ok: true, data: result, error: null };
+      } catch (e) {
+        if (runId !== runIdRef.current) return { ok: false, data: null, error: e };
+        const info = await describeFetchErrorAsync(e);
+        setError(info.message);
+        setStatus(info.status);
+        setLoading(false);
+        if (!optionsRef.current.silent) {
+          try {
+            fetchErrorHandler?.(info.message, { url: 'mutation', status: info.status });
+          } catch { /* ignore */ }
+        }
+        optionsRef.current.onError?.(e, info);
+        return { ok: false, data: null, error: e };
+      }
+    },
+    [client],
+  );
+
+  return { run, data, error, status, loading };
+}

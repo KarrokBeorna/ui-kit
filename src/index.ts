@@ -92,10 +92,12 @@ export {
   // Позволяет страницам показывать текст ошибки мутации БЕЗ импорта axios
   // (axios остаётся только в AppContext проекта).
   describeFetchError,
+  useMutation, useDebouncedCallback, usePageVisibility, describeFetchErrorAsync,
 } from './hooks';
 export type {
   UseFetchOptions, UseFetchResult, UseAutoRefreshOptions, UseAutofocusOptions,
   ScrollGuardResult, UseFullscreenResult, FetchErrorInfo,
+  UseMutationOptions, UseMutationResult,
 } from './hooks';
 
 /* Утилиты, поиск, базовые стили */
