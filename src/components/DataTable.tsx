@@ -106,7 +106,7 @@ export default function DataTable<T extends Record<string, any>>({
   persistKey, pinnedColumns, stickyRight, initialSort, sortState: extSort, onSortChange,
   resetKey, columnMaxWidth = 300,
   mobileTitleRender, mobileTitleMaxLines, mobileTitleMaxChars,
-  mobileLabelMaxWidth, mobileLabelMaxLines,
+  mobileLabelMaxWidth, mobileLabelMaxLines = 9,
   mobileFields, mobileActions, renderMobile,
   onRowClick, rowStyle, rowClassName, selectedRowKey,
   refetch, autoRefreshInterval, autoRefreshPaused, pagination, stripe,

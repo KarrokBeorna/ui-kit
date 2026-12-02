@@ -742,7 +742,7 @@ export default function Table<T extends Record<string, any>>({
   sortable = false, persistKey, pinnedColumns,
   autoRefreshInterval, autoRefreshPaused = false, refetch,
   responsive = true, mobileFields, mobileTitleRender, mobileTitleMaxLines, mobileTitleMaxChars,
-  mobileLabelMaxWidth, mobileLabelMaxLines, mobileActions, renderMobile, loading = false,
+  mobileLabelMaxWidth, mobileLabelMaxLines = 9, mobileActions, renderMobile, loading = false,
   stripe,
 }: TableProps<T>) {
   useStyleTag('kbs-table-css', TABLE_CSS);
