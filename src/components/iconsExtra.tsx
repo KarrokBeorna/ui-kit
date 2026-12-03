@@ -1,5 +1,20 @@
+// iconsExtra.tsx - UI Kit
 // iconsExtra.tsx — иконки проектов, вынесенные из Maintenance Service,
 // плюс общие иконки (фотографии). Единый API с icons.tsx: s / size + SVG-пропсы.
+//
+// ИЗМЕНЕНИЯ (QR Generator Service):
+//  • ДОБАВЛЕНО QrCodeIcon — логотип QR Generator и вкладка «Генерация».
+//    Перенесён из inline-SVG проекта (App.tsx). Там был некорректный
+//    xmlns="http://w3.org" — исправлен на http://www.w3.org/2000/svg.
+//    Приведён к общему API иконок: s / size + произвольные SVG-пропсы,
+//    fill="currentColor" (цвет берётся от родителя, как у AGMIcon/RolisIcon).
+//  • ДОБАВЛЕНО ComponentsIcon — вкладка «Компоненты» (деталь/узел в изометрии).
+//    Заменяет текстовый глиф '⌨' из проектного navTabs.
+//  • ДОБАВЛЕНО PrintIcon — печать/перепечатка этикетки (кнопка у QR-кода
+//    компонента). Заменяет глиф '⟳', который читался как «обновить».
+//
+// Все три иконки — общие: пригодятся любому сервису с печатью этикеток,
+// справочником компонентов и QR-кодами. Существующие иконки не менялись.
 import React, { useId, type SVGProps } from 'react';
 import type { IconProps } from './icons';
 
@@ -92,6 +107,58 @@ export const PhotosIcon = ({ s, size, ...p }: IconProps) => {
       <path d="M3 17V5a2 2 0 0 1 2-2h12" />
       <circle cx="11.5" cy="11.5" r="1.5" />
       <path d="M21 17l-4-4-6 6" />
+    </svg>
+  );
+};
+
+/** Печать: принтер с листом (этикетки, перепечатка QR). */
+export const PrintIcon = ({ s, size, ...p }: IconProps) => {
+  const d = s ?? size ?? 16;
+  return (
+    <svg width={d} height={d} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
+      <path d="M6 9V3h12v6" />
+      <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+      <rect x="6" y="14" width="12" height="7" rx="1" />
+      <line x1="17.5" y1="11.5" x2="18.5" y2="11.5" />
+    </svg>
+  );
+};
+
+/** Компоненты: деталь/узел в изометрии (справочник компонентов, сборка). */
+export const ComponentsIcon = ({ s, size, ...p }: IconProps) => {
+  const d = s ?? size ?? 20;
+  return (
+    <svg width={d} height={d} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...p}>
+      <path d="M12 2.5 21 7v10l-9 4.5L3 17V7z" />
+      <path d="M3 7l9 4.5L21 7" />
+      <path d="M12 11.5v10" />
+    </svg>
+  );
+};
+
+/** QR-код: логотип QR Generator и вкладка «Генерация». */
+export const QrCodeIcon = ({ s, size, ...p }: IconProps) => {
+  const d = s ?? size ?? 20;
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width={d} height={d} viewBox="0 0 24 24"
+      fill="currentColor" aria-hidden="true" {...p}>
+      {/* Три позиционных квадрата */}
+      <path d="M2 2h8v8H2V2zm2 2v4h4V4H4z" />
+      <path d="M5 5h2v2H5z" />
+      <path d="M14 2h8v8h-8V2zm2 2v4h4V4h-4z" />
+      <path d="M17 5h2v2h-2z" />
+      <path d="M2 14h8v8H2v-8zm2 2v4h4v-4H4z" />
+      <path d="M5 17h2v2H5z" />
+      {/* Данные */}
+      <rect x="14" y="14" width="2" height="2" />
+      <rect x="18" y="14" width="2" height="3" />
+      <rect x="14" y="18" width="3" height="2" />
+      <rect x="19" y="20" width="3" height="2" />
+      <rect x="12" y="12" width="2" height="2" />
+      <rect x="12" y="16" width="2" height="2" />
+      <rect x="16" y="12" width="2" height="2" />
     </svg>
   );
 };

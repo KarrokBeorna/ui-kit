@@ -1,4 +1,15 @@
+// index.ts - UI Kit
 // index.ts — публичный API UI Kit.
+//
+// ИЗМЕНЕНИЯ:
+//  • Экспортированы helpers цвета (parseColor / withAlpha / mixColors /
+//    colorLuminance / readableTextOn / contrastRatio) — сервисам больше не
+//    нужно писать свой color-mix или парсер hex.
+//  • Экспортированы ключи и helpers хранилища (L10): tableColumnsKey,
+//    tableMobileFieldsKey, readStoredJson, writeStoredJson.
+//  • Экспортирован тип MutationRunResult (L3): { ok, data, error, canceled, superseded }.
+//  • Темы «Лес» (forest) и «Пляж» (beach) входят в ThemeName и объект themes —
+//    ThemeSwitcher и usePersistentState подхватывают их автоматически.
 // Базовые стили инжектятся в рантайме провайдерами (styles/global.ts).
 
 /* Поля */
@@ -84,20 +95,16 @@ export {
   useFetch, useModalForm, useAutoRefresh, isOverlayOpen, useAutofocus,
   useDebouncedValue, useResizeObserver, useBodyScrollLock, useStyleTag,
   useIsoLayoutEffect, watchLayout,
-  useScrollGuard, useFullscreen, useHistoryBackClose,
-  // Клиент для ручных запросов (мутации вне useFetch) — та же цепочка,
-  // что у useFetch: клиент модуля из AppProvider, иначе глобальный axios.
+  useScrollGuard, useFullscreen, useHistoryBackClose, useOverlayLayer,
+  OVERLAY_BASE_Z, OVERLAY_Z_STEP,
   useHttpClient,
-  // ИЗМЕНЕНИЕ: разбор ошибки запроса в понятное сообщение + HTTP-статус.
-  // Позволяет страницам показывать текст ошибки мутации БЕЗ импорта axios
-  // (axios остаётся только в AppContext проекта).
-  describeFetchError,
-  useMutation, useDebouncedCallback, usePageVisibility, describeFetchErrorAsync,
+  describeFetchError, describeFetchErrorAsync, setFetchErrorHandler,
+  useMutation, useDebouncedCallback, usePageVisibility,
 } from './hooks';
 export type {
   UseFetchOptions, UseFetchResult, UseAutoRefreshOptions, UseAutofocusOptions,
-  ScrollGuardResult, UseFullscreenResult, FetchErrorInfo,
-  UseMutationOptions, UseMutationResult,
+  ScrollGuardResult, UseFullscreenResult, FetchErrorInfo, OverlayLayer,
+  UseMutationOptions, UseMutationResult, MutationRunResult, MutationCancelReason,
 } from './hooks';
 
 /* Утилиты, поиск, базовые стили */
@@ -105,8 +112,19 @@ export * from './utils';
 export * from './highlight';
 export { useGlobalStyles, GLOBAL_CSS, GLOBAL_STYLE_ID } from './styles/global';
 
+/* Хранилище: единые ключи настроек таблиц (L10) */
+export {
+  TABLE_COLUMNS_PREFIX, TABLE_MOBILE_FIELDS_PREFIX,
+  tableColumnsKey, tableMobileFieldsKey,
+  hasBrowserStorage, readStoredJson, writeStoredJson,
+} from './storage';
+
 /* Иконки и темы */
 export * from './components/icons';
 export * from './components/iconsExtra';
 export { themes, colorScheme, readableOn } from './themes/theme';
 export type { Theme, ThemeName } from './themes/theme';
+export {
+  parseColor, withAlpha, mixColors, colorLuminance, readableTextOn, contrastRatio,
+} from './themes/color';
+export type { RGBA } from './themes/color';

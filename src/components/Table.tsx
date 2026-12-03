@@ -1,32 +1,32 @@
 // Table.tsx - UI Kit
 // Table.tsx — таблица + мобильные карточки + фабрика колонки действий.
 //
-// ИЗМЕНЕНИЯ:
-//  • Догрузка карточек больше не сбрасывается на каждом автообновлении:
-//    сброс происходит только при смене самого набора строк (сравнение
-//    ключей уже раскрытого префикса, с допуском на новые записи сверху).
-//    Обновление тех же данных сохраняет раскрытые карточки.
-//  • Поля мобильной карточки получают устойчивые уникальные id
-//    (MobileCardField.id либо slug метки с счётчиком повторов) — одинаковые
-//    заголовки больше не схлопываются в Map и не дают дублей React-ключей.
-//  • Обрезанные ячейки десктопа получили title с полным значением.
-//  • Шестерёнка опущена под закреплённую панель фильтров (zIndex 30 < 50)
-//    и не уходит за край экрана.
+// ИЗМЕНЕНИЯ (L4):
+//  • Выделение строки больше не зависит от color-mix(): в Safari < 16.2
+//    строка не подсвечивалась вообще. Цвет считается в JS (mixColors),
+//    липкие ячейки получают тот же фон — под ними ничего не просвечивает.
+//
+// ИЗМЕНЕНИЯ (L10):
+//  • Префиксы ключей localStorage импортируются из storage.ts — общий
+//    источник с utils.readTableColumns(). Раньше строка 'table-columns:'
+//    дублировалась, и смена префикса молча разрывала чтение настроек.
+//  • Чтение/запись настроек идут через readStoredJson / writeStoredJson.
 //
 // Ранее:
-//  • значения карточек переносятся и обрезаются тем же лимитом строк, что
-//    и метки (labelMaxLines);
-//  • настройка полей карточки с порядком и персистом отдельно от десктопа;
-//  • зебра (stripe / 'odd' / 'even') + настройка в шестерёнке десктопа;
-//  • действие 'photos' (onPhotos / photosIcon);
-//  • шестерёнка следует за таблицей при любом сдвиге layout (watchLayout);
-//  • ACL: Column.acl / MobileCardField.acl; ActionsColumn({ acl }) объявляет
-//    и проверяет ресурсы; labels — имена действий; allow — точечное скрытие.
+//  • догрузка карточек переживает автообновление тех же данных;
+//  • устойчивые id полей мобильной карточки (одинаковые заголовки не схлопываются);
+//  • title с полным значением у обрезанных ячеек;
+//  • шестерёнка ниже закреплённой панели фильтров и не уходит за край экрана;
+//  • зебра, настройка полей карточки, действия, ACL колонок и ActionsColumn.
 import React, {
   useState, useMemo, useCallback, useRef, useLayoutEffect, Fragment, useEffect,
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../themes/theme';
+import { mixColors } from '../themes/color';
+import {
+  tableColumnsKey, tableMobileFieldsKey, readStoredJson, writeStoredJson,
+} from '../storage';
 import Modal from './Modal';
 import Checkbox from './Checkbox';
 import Button from './Button';
@@ -36,6 +36,7 @@ import { useAutoRefresh, useStyleTag, watchLayout } from '../hooks';
 import { useAcl, useAclResource, registerResource } from '../acl';
 
 /* ───────────────────────── Сортировка ───────────────────────── */
+
 export type SortDirection = 'asc' | 'desc';
 /** Состояние многоуровневой сортировки. */
 export type SortState = { key: string; direction: SortDirection }[];
@@ -69,35 +70,28 @@ export function useSort<T extends Record<string, any>>(data: T[], initialSort: S
   return { sortedData, sortState, setSortState };
 }
 
-/* ───────────────────────── Персист колонок + зебры (внутренний) ───────────────────────── */
+/* ───────────────────────── Персист колонок + зебры ───────────────────────── */
+
 /** Режим чередования строк: 'even' — полоса на чётных, 'odd' — на нечётных, false — выключено. */
 export type StripeMode = 'odd' | 'even' | false;
 
-const STORAGE_PREFIX = 'table-columns:';
-const MOBILE_STORAGE_PREFIX = 'table-mobile-fields:';
-const hasStorage = typeof window !== 'undefined' && typeof localStorage !== 'undefined';
-
-interface StoredColumns { order: string[]; visible: string[]; stripe?: StripeMode; }
+interface StoredColumns { order: string[]; visible: string[]; stripe?: StripeMode }
 
 function loadColumns(key: string): StoredColumns | null {
-  if (!hasStorage) return null;
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (Array.isArray(parsed?.order) && Array.isArray(parsed?.visible)) {
-      return {
-        order: Array.from(new Set<string>(parsed.order)),
-        visible: Array.from(new Set<string>(parsed.visible)),
-        stripe: parsed.stripe === 'odd' || parsed.stripe === 'even' || parsed.stripe === false
-          ? parsed.stripe : undefined,
-      };
-    }
-  } catch { /* ignore */ }
+  const parsed = readStoredJson<any>(key);
+  if (Array.isArray(parsed?.order) && Array.isArray(parsed?.visible)) {
+    return {
+      order: Array.from(new Set<string>(parsed.order)),
+      visible: Array.from(new Set<string>(parsed.visible)),
+      stripe: parsed.stripe === 'odd' || parsed.stripe === 'even' || parsed.stripe === false
+        ? parsed.stripe : undefined,
+    };
+  }
   return null;
 }
 
 function saveColumns(key: string, value: StoredColumns) {
-  if (!hasStorage) return;
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+  writeStoredJson(key, value);
 }
 
 function reconcileOrder(stored: string[], allKeys: string[]): string[] {
@@ -113,7 +107,7 @@ function usePersistedTableColumns(
   tableKey: string, allColumnKeys: string[], pinnedKeys: string[],
   enabled: boolean, defaultStripe: StripeMode,
 ) {
-  const storageKey = STORAGE_PREFIX + tableKey;
+  const storageKey = tableColumnsKey(tableKey);
   const pinnedSignature = pinnedKeys.join('\u0001');
   const pinned = useMemo(() => pinnedKeys, [pinnedSignature]); // eslint-disable-line react-hooks/exhaustive-deps
   const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
@@ -178,25 +172,22 @@ function usePersistedTableColumns(
 }
 
 /* ───────────────────────── Персист полей мобильной карточки ───────────────────────── */
-interface StoredMobileFields { order: string[]; visible: string[]; }
+
+interface StoredMobileFields { order: string[]; visible: string[] }
 
 function loadMobileFields(key: string): StoredMobileFields | null {
-  if (!hasStorage) return null;
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) ?? 'null');
-    if (Array.isArray(parsed?.order) && Array.isArray(parsed?.visible)) {
-      return {
-        order: Array.from(new Set<string>(parsed.order)),
-        visible: Array.from(new Set<string>(parsed.visible)),
-      };
-    }
-  } catch { /* ignore */ }
+  const parsed = readStoredJson<any>(key);
+  if (Array.isArray(parsed?.order) && Array.isArray(parsed?.visible)) {
+    return {
+      order: Array.from(new Set<string>(parsed.order)),
+      visible: Array.from(new Set<string>(parsed.visible)),
+    };
+  }
   return null;
 }
 
 function saveMobileFields(key: string, value: StoredMobileFields) {
-  if (!hasStorage) return;
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+  writeStoredJson(key, value);
 }
 
 /**
@@ -204,7 +195,7 @@ function saveMobileFields(key: string, value: StoredMobileFields) {
  * Без persistKey — состояние в памяти (как у десктопной шестерёнки).
  */
 function usePersistedMobileFields(tableKey: string, allKeys: string[], enabled: boolean) {
-  const storageKey = MOBILE_STORAGE_PREFIX + tableKey;
+  const storageKey = tableMobileFieldsKey(tableKey);
   const signature = allKeys.join('\u0001');
 
   const [order, setOrder] = useState<string[]>(() => {
@@ -257,6 +248,7 @@ function usePersistedMobileFields(tableKey: string, allKeys: string[], enabled: 
 }
 
 /* ───────────────────────── ActionsColumn ───────────────────────── */
+
 /** Вид действия в колонке «Действия». */
 export type ActionKind = 'edit' | 'download' | 'photos' | 'log' | 'delete' | 'restore';
 
@@ -293,7 +285,7 @@ export interface ActionsColumnOptions<T> {
   acl?: string;
   /** Имена действий для редактора ролей: { photos: 'Журнал: фотографии' }. */
   labels?: Partial<Record<ActionKind, string>>;
-  /** Скрыть действие для конкретной строки (например фото нет — кнопку не показываем). На реестр не влияет. */
+  /** Скрыть действие для конкретной строки. На реестр не влияет. */
   allow?: (action: ActionKind, row: T) => boolean;
 }
 
@@ -355,6 +347,7 @@ function ActionsCell<T>({ row, o }: { row: T; o: ActionsColumnOptions<T> }) {
         aria-label="Удалить" onClick={() => onDelete(row)} theme={theme} />);
     }
   }
+
   const extra = extraActions?.(row);
   if (buttons.length === 0 && !extra) return null;
   return <div style={{ display: 'flex', gap, alignItems: 'center' }}>{buttons}{extra}</div>;
@@ -370,6 +363,7 @@ export function ActionsColumn<T>(options: ActionsColumnOptions<T>) {
 }
 
 /* ───────────────────────── MobileCardList ───────────────────────── */
+
 /** Поле мобильной карточки. */
 export interface MobileCardField<T> {
   label: string;
@@ -377,10 +371,7 @@ export interface MobileCardField<T> {
   hidden?: boolean;
   /** Идентификатор ресурса. Нет права — поле скрыто. */
   acl?: string;
-  /**
-   * Устойчивый идентификатор для настройки/персиста и React-ключей.
-   * Без него генерируется из метки; повторяющиеся метки получают суффикс.
-   */
+  /** Устойчивый идентификатор для настройки/персиста и React-ключей. */
   id?: string;
 }
 
@@ -415,10 +406,7 @@ export interface MobileCardListProps<T> {
   gap?: number;
   /** Максимальная ширина колонки меток, px. @default 160 */
   labelMaxWidth?: number;
-  /**
-   * Максимум строк метки (заголовка столбца). Значения переносятся по словам
-   * и обрезаются ТЕМ ЖЕ лимитом строк. @default 3
-   */
+  /** Максимум строк метки и значения. @default 3 */
   labelMaxLines?: number;
   /** Интервал автообновления, мс. */
   autoRefreshInterval?: number;
@@ -455,8 +443,6 @@ export function MobileCardList<T extends Record<string, any>>({
     const prev = prevRowKeysRef.current;
     prevRowKeysRef.current = rowKeys;
 
-    // Ищем прежнюю первую строку в новом списке: новые записи сверху
-    // (журнал с автообновлением) не должны сбрасывать раскрытые карточки.
     let offset = 0;
     let sameList = prev.length > 0 && rowKeys.length > 0;
     if (sameList) {
@@ -470,9 +456,7 @@ export function MobileCardList<T extends Record<string, any>>({
         if (prev[i] !== rowKeys[i + offset]) { sameList = false; break; }
       }
     }
-
     if (!sameList) { setVisibleCount(pageSize); return; }
-    // Тот же набор — сохраняем прогресс, только не выходим за границы.
     setVisibleCount((c) => Math.min(Math.max(c, pageSize), Math.max(rowKeys.length, pageSize)));
   }, [rowKeys, pageSize]);
 
@@ -523,10 +507,6 @@ export function MobileCardList<T extends Record<string, any>>({
     return raw;
   };
 
-  /**
-   * Метки и значения: перенос по словам (включая длинные непрерывные строки)
-   * и одинаковый лимит строк — карточка не «расползается» на длинных текстах.
-   */
   const clampedTextStyle: React.CSSProperties = {
     whiteSpace: 'normal',
     overflowWrap: 'anywhere',
@@ -591,6 +571,7 @@ export function MobileCardList<T extends Record<string, any>>({
           </div>
         );
       })}
+
       {hasMore && <div ref={sentinelRef} style={{ height: 1 }} />}
       {hasMore && (
         <button type="button" onClick={() => setVisibleCount((c) => Math.min(c + pageSize, data.length))}
@@ -606,6 +587,7 @@ export function MobileCardList<T extends Record<string, any>>({
 }
 
 /* ───────────────────────── Table ───────────────────────── */
+
 /** Колонка таблицы. */
 export interface Column<T extends Record<string, any> = any> {
   key: string;
@@ -653,11 +635,11 @@ export interface TableProps<T extends Record<string, any>> {
   visibleColumns?: string[];
   onColumnOrderChange?: (order: string[]) => void;
   onVisibleColumnsChange?: (visible: string[]) => void;
-  /** Применить настройки (колонки + зебра). Вызывается из модалки шестерёнки. */
+  /** Применить настройки (колонки + зебра). */
   onApplySettings?: (visible: string[], order: string[], stripe?: StripeMode) => void;
   /** Включить локальную сортировку. */
   sortable?: boolean;
-  /** Ключ персиста колонок в localStorage (и полей мобильной карточки — отдельным ключом). */
+  /** Ключ персиста колонок в localStorage. */
   persistKey?: string;
   /** Всегда видимые колонки в конце. */
   pinnedColumns?: string[];
@@ -672,21 +654,16 @@ export interface TableProps<T extends Record<string, any>> {
   mobileTitleMaxLines?: number;
   mobileTitleMaxChars?: number;
   mobileLabelMaxWidth?: number;
-  /** Максимум строк метки и значения в карточке (значения переносятся). @default 3 */
+  /** Максимум строк метки и значения в карточке. @default 3 */
   mobileLabelMaxLines?: number;
   mobileActions?: (row: T) => React.ReactNode;
-  /** Полностью кастомный мобильный рендер (настройка полей карточки не применяется). */
+  /** Полностью кастомный мобильный рендер. */
   renderMobile?: (data: T[]) => React.ReactNode;
   /** Состояние загрузки. */
   loading?: boolean;
   /**
    * Чередование фона строк (зебра).
-   *  • true — полоса на чётных строках (2-я, 4-я, …); то же, что 'even';
-   *  • 'odd' — полоса на нечётных; 'even' — на чётных;
-   *  • false — выключено.
-   * Без пропа: значение из настроек пользователя (шестерёнка, сохраняется в
-   * localStorage при наличии persistKey), по умолчанию включено ('even').
-   * Явный фон из rowStyle/rowClassName перекрывает полосу.
+   * true / 'even' — чётные, 'odd' — нечётные, false — выключено.
    * @default true
    */
   stripe?: boolean | StripeMode;
@@ -729,8 +706,7 @@ function uniqueFieldId(label: string, used: Set<string>): string {
 
 /**
  * Таблица с сортировкой, настройкой колонок (шестерёнка), зеброй,
- * sticky-колонками, персистом и автоматическим мобильным режимом (карточки
- * с независимой настройкой полей).
+ * sticky-колонками, персистом и автоматическим мобильным режимом.
  */
 export default function Table<T extends Record<string, any>>({
   theme: t, columns, data, rowKey = 'id',
@@ -766,7 +742,6 @@ export default function Table<T extends Record<string, any>>({
   const persisted = usePersistedTableColumns(
     persistKey ?? '__unused__', allColumnKeys, effectivePinned, !!persistKey, defaultStripe);
 
-  /* Зебра: проп → персист → дефолт */
   const [internalStripe, setInternalStripe] = useState<StripeMode>(defaultStripe);
   const effectiveStripe: StripeMode =
     propStripe !== undefined ? propStripe : persistKey ? persisted.stripe : internalStripe;
@@ -799,8 +774,8 @@ export default function Table<T extends Record<string, any>>({
   const order = externalColumnOrder !== undefined ? externalColumnOrder : persistKey ? persisted.columnOrder : internalOrder;
   const visibleKeys = useMemo(() =>
     externalVisibleColumns !== undefined ? new Set(externalVisibleColumns)
-      : persistKey ? new Set(persisted.visibleColumns)
-        : internalVisible,
+    : persistKey ? new Set(persisted.visibleColumns)
+    : internalVisible,
     [externalVisibleColumns, persistKey, persisted.visibleColumns, internalVisible]);
 
   const columnByKey = useMemo(() => {
@@ -882,12 +857,12 @@ export default function Table<T extends Record<string, any>>({
         maxHeight: 'min(56vh, 460px)', overflowY: 'auto',
         padding: '6px 6px', boxSizing: 'border-box', overscrollBehavior: 'contain',
       }}>
-        {/* Зебра */}
         <div style={{ padding: '2px 0 10px', borderBottom: `1px solid ${t.borderSubtle}` }}>
           <Checkbox theme={t} size="sm" truncate label="Чередовать строки"
             checked={settingsStripe !== false}
             onChange={(v) => setSettingsStripe(v ? 'even' : false)} />
         </div>
+
         {settingsOrder.map((key, index) => {
           const col = columnByKey.get(key);
           if (!col || !can(col.acl)) return null;
@@ -917,8 +892,6 @@ export default function Table<T extends Record<string, any>>({
     toggleVisible, moveColumn, getMoveButtonStyle, can]);
 
   /* ── Мобильные карточки: независимый набор полей + настройка ── */
-  // Базовый список полей карточки: явные mobileFields (устойчивый уникальный id)
-  // либо колонки без 'actions' (id = key). ACL учитывается сразу.
   const mobileBaseFields = useMemo<MobileFieldEntry<T>[]>(() => {
     if (mobileFields) {
       const used = new Set<string>();
@@ -1006,12 +979,6 @@ export default function Table<T extends Record<string, any>>({
     touchAction: 'manipulation',
   }), [t.bgSurface, t.border, t.iconColor, t.placeholder]);
 
-  /**
-   * Содержимое модалки «Поля карточки».
-   * Колонка тянется на всю свободную высоту fullscreen-модалки: подсказка и
-   * быстрые действия закреплены (flexShrink: 0), список чекбоксов занимает
-   * всё оставшееся место (flex: 1) и скроллится внутри себя.
-   */
   const mobileSettingsField = useMemo(() => ({
     row: 0, col: 0,
     content: (
@@ -1102,10 +1069,6 @@ export default function Table<T extends Record<string, any>>({
     () => displayColumns.find((c) => stickyRightSet.has(c.key))?.key,
     [displayColumns, stickyRightSet]);
 
-  /**
-   * Фон липкой ячейки должен совпадать с фоном строки (зебра/выделение),
-   * иначе при горизонтальном скролле под ней «просвечивает» контент.
-   */
   const getStickyStyle = useCallback((key: string, isHeader = false, rowBg = t.bgSurface): React.CSSProperties => {
     if (!stickyRightSet.has(key)) return {};
     return {
@@ -1119,7 +1082,6 @@ export default function Table<T extends Record<string, any>>({
     padding: '10px 14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
     maxWidth: columnMaxWidth, borderRight: `1px solid ${t.borderSubtle}`,
     color: t.text, textAlign: 'left',
-    // Фон ячейки прозрачный: раскрашивается сама строка (зебра/ховер/выделение).
   };
 
   const headerCellStyle: React.CSSProperties = {
@@ -1138,7 +1100,6 @@ export default function Table<T extends Record<string, any>>({
     const update = () => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 || r.bottom < 8 || r.top > window.innerHeight - 8) { setGearPos(null); return; }
-      // Не уходим за край экрана при малых отступах страницы.
       const top = Math.max(4, r.top - 12);
       const left = Math.max(4, r.left - 12);
       setGearPos((prev) => prev && Math.abs(prev.top - top) < 0.5 && Math.abs(prev.left - left) < 0.5 ? prev : { top, left });
@@ -1147,7 +1108,7 @@ export default function Table<T extends Record<string, any>>({
     return watchLayout(el, update);
   }, [willRenderMobile, height, fixedHeader]);
 
-  /* ===== Мобильный режим (все хуки выше) ===== */
+  /* ===== Мобильный режим ===== */
   if (willRenderMobile) {
     if (renderMobile) return <>{renderMobile(dataToRender)}</>;
 
@@ -1156,8 +1117,6 @@ export default function Table<T extends Record<string, any>>({
       ? (row: T) => actionsColumn.render!((row as any)[actionsColumn.key], row)
       : undefined;
 
-    // Поля карточки — независимый набор (порядок + видимость), не связанный
-    // с видимостью колонок десктопной таблицы.
     const mobileVisibleSet = new Set(mobileVisible);
     const fields: MobileCardField<T>[] = mobileOrder
       .filter((id) => mobileVisibleSet.has(id))
@@ -1271,9 +1230,8 @@ export default function Table<T extends Record<string, any>>({
                 dataToRender.map((row, index) => {
                   const isSelected = selectedRowKey !== undefined && row[rowKey] === selectedRowKey;
                   const baseBg = stripeRowBg(index);
-                  const rowBg = isSelected
-                    ? `color-mix(in srgb, ${t.accent} 14%, ${baseBg})`
-                    : baseBg;
+                  // L4: смешивание в JS вместо color-mix — выделение видно и в Safari < 16.2.
+                  const rowBg = isSelected ? mixColors(t.accent, baseBg, 0.14) : baseBg;
                   return (
                     <tr key={row[rowKey]}
                       className={rowClassName ? rowClassName(row) : ''}
@@ -1291,7 +1249,6 @@ export default function Table<T extends Record<string, any>>({
                       {displayColumns.map((col) => {
                         const raw = (row as any)[col.key];
                         const content = col.render ? col.render(raw, row) : raw;
-                        // Обрезанное многоточием значение должно быть доступно целиком.
                         const title = typeof content === 'string' || typeof content === 'number'
                           ? String(content)
                           : typeof raw === 'string' || typeof raw === 'number' ? String(raw) : undefined;

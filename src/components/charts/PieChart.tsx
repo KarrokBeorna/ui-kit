@@ -1,4 +1,14 @@
+// PieChart.tsx - UI Kit
 // PieChart.tsx — многоуровневая кольцевая диаграмма (sunburst) с легендой.
+//
+// ИЗМЕНЕНИЯ (L5):
+//  • ДОБАВЛЕН проп formatValue — значения в легенде и в центре доната
+//    форматируются так же, как в Histogram (разделители разрядов, единицы,
+//    округление). Раньше 1234567 выводилось «1234567» и в легенде, и в центре.
+//  • Центр не вылезает за внутренний радиус: кегль автоматически уменьшается
+//    для длинных строк, добавлен <title> с полным значением.
+//  • Легенда получила title «Метка: значение (доля)» — обрезанное многоточием
+//    название и точное число доступны по наведению.
 import React, { useState, useMemo, useRef } from 'react';
 import type { Theme } from '../../themes/theme';
 import { useResponsive } from '../../context/AppContext';
@@ -55,6 +65,8 @@ export interface PieChartProps {
   showLegendValues?: boolean;
   /** Разделитель значения и процента. @default ' - ' */
   legendValueSeparator?: string;
+  /** Форматирование значения (разделители разрядов, единицы, округление). */
+  formatValue?: (value: number) => string;
 }
 
 interface TreeNode extends PieDataItem { children: TreeNode[]; startAngle: number; endAngle: number; }
@@ -121,11 +133,13 @@ export function PieChart({
   innerRadius = 30, ringThickness = 28, dimOpacity = 0.3,
   onSegmentHover, dismissOnOutsideTap = true, margin: marginProp = 20,
   legendGap = 12, showLegendValues = false, legendValueSeparator = ' - ',
+  formatValue,
 }: PieChartProps) {
   const [activeId, setActiveId] = useState<string | number | null>(null);
   const { isMobile } = useResponsive();
   const containerRef = useRef<HTMLDivElement>(null);
   const { width: measuredWidth } = useResizeObserver(containerRef);
+
   const useMeasured = isMobile && measuredWidth > 0;
   const effectiveWidth = useMeasured ? Math.max(320, measuredWidth - 16) : width;
   const effectiveHeight = useMeasured ? Math.max(280, Math.min(effectiveWidth * 0.95, 400)) : height;
@@ -133,6 +147,8 @@ export function PieChart({
   const effectiveLabelFontSize = isMobile ? Math.max(8, labelFontSize - 1) : labelFontSize;
   const effectiveShowLabels = isMobile ? false : showLabels;
   const effectiveRingThickness = isMobile ? Math.max(18, ringThickness - 6) : ringThickness;
+
+  const fmt = (v: number): string => (formatValue ? formatValue(v) : String(v));
 
   const margin = useMemo(() => typeof marginProp === 'number'
     ? { top: marginProp, right: marginProp, bottom: marginProp, left: marginProp }
@@ -169,6 +185,7 @@ export function PieChart({
   const hoveredNode = activeId != null ? nodesById.get(activeId) : undefined;
   const centerLabel = hoveredNode ? hoveredNode.label : 'Всего';
   const centerValue = hoveredNode ? hoveredNode.value : totalRootValue;
+  const centerText = fmt(centerValue);
 
   const legendWidth = showLegend && effectiveLegendPosition !== 'bottom' ? 200 : 0;
   const chartWidth = effectiveWidth - margin.left - margin.right - legendWidth - (legendWidth ? legendGap : 0);
@@ -180,6 +197,13 @@ export function PieChart({
   const scale = Math.min(1, maxRadius / (innerRadius + (maxLevel + 1) * effectiveRingThickness + 10));
   const scaledInner = innerRadius * scale;
   const scaledThickness = effectiveRingThickness * scale;
+
+  // Длинное форматированное число не должно вылезать за внутренний круг.
+  const centerBaseFont = effectiveLabelFontSize + 10;
+  const centerFont = Math.max(
+    10,
+    Math.min(centerBaseFont, (scaledInner * 1.7) / Math.max(1, centerText.length * 0.62)),
+  );
 
   const renderArcs = () => allNodes.map((node) => {
     const span = node.endAngle - node.startAngle;
@@ -196,6 +220,7 @@ export function PieChart({
     const labelX = cx + labelRadius * Math.cos(midAngle);
     const labelY = cy + labelRadius * Math.sin(midAngle);
     const showLabel = effectiveShowLabels && span > 0.15;
+
     let labelTransform = '';
     if (showLabel && labelOrientation !== 'horizontal') {
       const angleDeg = (midAngle * 180) / Math.PI;
@@ -209,6 +234,7 @@ export function PieChart({
         labelTransform = `rotate(${rot}, ${labelX}, ${labelY})`;
       }
     }
+
     return (
       <g key={node.id}>
         <path d={d} fill={color} stroke={theme.bgSurface} strokeWidth={1.5} opacity={opacity}
@@ -217,7 +243,9 @@ export function PieChart({
             transition: 'opacity 0.25s ease, filter 0.25s ease, transform 0.25s ease',
             cursor: 'pointer', touchAction: 'manipulation',
             filter: isActive ? 'brightness(1.1) drop-shadow(0 0 8px rgba(255,255,255,0.15))' : 'none',
-          }} />
+          }}>
+          <title>{`${node.label}: ${fmt(node.value)}`}</title>
+        </path>
         {showLabel && (
           <text x={labelX} y={labelY} fill={theme.text} fontSize={effectiveLabelFontSize}
             textAnchor="middle" dominantBaseline="central" pointerEvents="none" transform={labelTransform}
@@ -235,8 +263,10 @@ export function PieChart({
     const legendItems = rootsWithAngles.map((node) => {
       const isActive = activeId === node.id;
       const percent = totalRootValue > 0 ? ((node.value / totalRootValue) * 100).toFixed(1) : '0.0';
+      const valueText = fmt(node.value);
       return (
         <div key={node.id} data-pie-interactive="true" {...interactiveHandlers(node)}
+          title={`${node.label}: ${valueText} (${percent}%)`}
           style={{
             display: 'flex', alignItems: 'center', padding: '4px 8px', borderRadius: 4, cursor: 'pointer',
             backgroundColor: isActive ? theme.navHoverBg : 'transparent',
@@ -247,12 +277,13 @@ export function PieChart({
           }}>
           <span style={{ display: 'inline-block', width: 12, height: 12, borderRadius: 3, backgroundColor: nodeColorMap.get(node.id)!, flexShrink: 0 }} />
           <span style={{ flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{node.label}</span>
-          <span style={{ color: theme.textMuted, fontSize: 11, whiteSpace: 'nowrap' }}>
-            {showLegendValues ? `${node.value}${legendValueSeparator}${percent}%` : `${percent}%`}
+          <span style={{ color: theme.textMuted, fontSize: 11, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+            {showLegendValues ? `${valueText}${legendValueSeparator}${percent}%` : `${percent}%`}
           </span>
         </div>
       );
     });
+
     return (
       <div style={{
         width: isBottom ? '100%' : legendWidth,
@@ -272,6 +303,7 @@ export function PieChart({
   if (!data || data.length === 0) {
     return <div style={{ padding: 20, textAlign: 'center', color: theme.textMuted }}>Нет данных</div>;
   }
+
   return (
     <div ref={containerRef} style={{
       display: 'flex', flexDirection: effectiveLegendPosition === 'bottom' ? 'column' : 'row',
@@ -287,7 +319,11 @@ export function PieChart({
           <g style={{ pointerEvents: 'none', transition: 'opacity 0.25s' }}>
             <circle cx={cx} cy={cy} r={Math.max(scaledInner - 2, 0)} fill={theme.bgSurface} stroke={theme.border} strokeWidth={2} />
             <text x={cx} y={cy - 12} textAnchor="middle" dominantBaseline="central"
-              fill={theme.text} fontSize={effectiveLabelFontSize + 10} fontWeight="bold">{centerValue}</text>
+              fill={theme.text} fontSize={centerFont} fontWeight="bold"
+              style={{ fontVariantNumeric: 'tabular-nums' }}>
+              <title>{`${centerLabel}: ${centerText}`}</title>
+              {centerText}
+            </text>
             <text x={cx} y={cy + 20} textAnchor="middle" dominantBaseline="central"
               fill={theme.textMuted} fontSize={effectiveLabelFontSize + 6}>{centerLabel}</text>
           </g>

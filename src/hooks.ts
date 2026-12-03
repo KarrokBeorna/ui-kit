@@ -1,30 +1,35 @@
 // hooks.ts - UI Kit
 // hooks.ts — публичные хуки общего назначения + внутренние утилиты библиотеки.
 //
-// ИЗМЕНЕНИЯ:
-//  • useHttpClient — хук для ручных запросов (мутации вне useFetch):
-//    та же цепочка клиента, что у useFetch (options.client → клиент модуля
-//    из AppProvider → глобальный axios). Ручные вызовы идут через те же
-//    интерцепторы, что и авторизация.
-//  • useBodyScrollLock — счётчик вложенных блокировок: закрытие внешнего
-//    оверлея больше не разблокирует скролл под внутренним (+ компенсация
-//    ширины скроллбара, чтобы страница не «прыгала»).
-//  • useHistoryBackClose — одна запись истории на весь стек модалок вместо
-//    записи на каждую: нет «осиротевших» записей, кнопка «Назад» закрывает
-//    строго верхнюю, StrictMode-двойной mount не плодит записи.
-//  • useOverlayLayer — единый стек оверлеев (Modal, PhotoViewerModal):
-//    z-index растёт с порядком открытия, isTopmost() больше не зависит от
-//    DOM-порядка. Confirm поверх просмотра фото всегда выше.
-//  • useFetch — человекочитаемые ошибки (вместо сырого axios-текста),
-//    глобальный обработчик ошибок (FeedbackProvider показывает тосты),
-//    опция silent и поле status в результате.
-//  • useFullscreen — читает начальное состояние и webkit-варианты,
-//    сообщает isSupported.
+// ИЗМЕНЕНИЯ (L2 — текст ошибки не теряется):
+//  • describeFetchError / describeFetchErrorAsync больше НЕ выбрасывают
+//    серверный текст длиннее 200 символов. Он нормализуется (пробелы, trim)
+//    и усекается с «…» — смысл сообщения доходит до пользователя.
+//    HTML-страницы ошибок (Express default) по-прежнему отсеиваются.
+//  • Добавлен разбор обычного Error (не axios): mutationFn, бросивший
+//    Error('Формат .xls не поддерживается'), теперь показывает это текст,
+//    а не безликую заглушку.
 //
-// Ранее:
-//  • FetchClientContext, useModalForm, useAutoRefresh, useAutofocus,
-//    useDebouncedValue, useResizeObserver, useStyleTag,
-//    useIsoLayoutEffect, watchLayout, isOverlayOpen, useScrollGuard.
+// ИЗМЕНЕНИЯ (L3 — отмена ≠ ошибка):
+//  • useMutation получил AbortController: сигнал автоматически подмешивается
+//    в config всех запросов клиента (Proxy), поэтому сигнатура
+//    mutationFn(client, ...args) НЕ изменилась — 14 проектов не правятся.
+//  • run() возвращает { ok, data, error, canceled, superseded }: отменённый
+//    или вытесненный более новым вызов больше не выглядит как ошибка —
+//    тост не показывается, onError не вызывается, модалка не «успешно закрывается».
+//  • Добавлены abort(), reset(), опции abortPrevious / abortOnUnmount / onCancel.
+//    Размонтирование отменяет in-flight и не пишет состояние в мёртвый компонент.
+//
+// ИЗМЕНЕНИЯ (L9 — автофокус не воюет с пользователем):
+//  • useAutofocus паузится при активном выделении текста и в течение
+//    activityPauseMs после скролла/колеса/нажатия — фокус не вырывает
+//    у человека, который читает таблицу или копирует значение.
+//    Плюс не фокусируем скрытую вкладку.
+//
+// Ранее: FetchClientContext / useHttpClient, useModalForm, useAutoRefresh,
+// useDebouncedValue, useResizeObserver, useStyleTag, useIsoLayoutEffect,
+// watchLayout, isOverlayOpen, useScrollGuard, useFullscreen, useOverlayLayer,
+// useHistoryBackClose, usePageVisibility, useDebouncedCallback, useFetch.
 import {
   createContext, useCallback, useContext, useEffect, useInsertionEffect, useLayoutEffect,
   useRef, useState, type RefObject,
@@ -32,23 +37,16 @@ import {
 import axios, { type AxiosInstance } from 'axios';
 
 /* ───────────────────────── HTTP-клиент ───────────────────────── */
+
 /**
  * Клиент axios, заданный провайдером приложения (createAppModule → AppProvider).
- * null → глобальный axios. Позволяет useFetch работать тем же клиентом, что и auth.
+ * null → глобальный axios.
  */
 export const FetchClientContext = createContext<AxiosInstance | null>(null);
 
 /**
- * HTTP-клиент для ручных запросов (мутации вне useFetch).
- * Цепочка та же, что у useFetch: options.client → клиент модуля (AppProvider)
- * → глобальный axios. Все ручные вызовы (POST/PUT/DELETE) идут через те же
- * интерцепторы (например, 401 → обнуление пользователя), что и авторизация.
- *
- * @example
- * const http = useHttpClient();
- * await http.put('/api/roles/5', payload);
- *
- * @param client явный клиент — приоритетнее клиент модуля и глобального.
+ * HTTP-клиент для ручных запросов.
+ * Цепочка: options.client → клиент модуля (AppProvider) → глобальный axios.
  */
 export function useHttpClient(client?: AxiosInstance): AxiosInstance {
   const ctxClient = useContext(FetchClientContext);
@@ -56,7 +54,8 @@ export function useHttpClient(client?: AxiosInstance): AxiosInstance {
 }
 
 /* ───────────────────────── Инъекция стилей ───────────────────────── */
-/** Идемпотентно инжектит <style id> в <head> (без отдельных CSS-файлов). */
+
+/** Идемпотентно инжектит <style id> в <head>. */
 export function useStyleTag(id: string, css: string): void {
   useInsertionEffect(() => {
     if (typeof document === 'undefined' || document.getElementById(id)) return;
@@ -66,15 +65,15 @@ export function useStyleTag(id: string, css: string): void {
   }, [id, css]);
 }
 
-/** useLayoutEffect на клиенте, useEffect на сервере (без SSR-warning). */
+/** useLayoutEffect на клиенте, useEffect на сервере. */
 export const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 /* ───────────────────────── Наблюдатель геометрии ───────────────────────── */
+
 /**
- * Вызывает cb, когда элемент изменил размер ИЛИ позицию: ResizeObserver на
- * элементе и всех его предках (рост соседнего блока сдвигает элемент без
- * изменения его собственного размера), scroll (capture), resize, visualViewport,
- * а также завершение CSS-переходов/анимаций. Возвращает функцию отписки.
+ * Вызывает cb при изменении размера ИЛИ позиции элемента: ResizeObserver
+ * на элементе и предках, scroll (capture), resize, visualViewport, конец
+ * CSS-переходов/анимаций. Возвращает функцию отписки.
  */
 export function watchLayout(el: HTMLElement, cb: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -100,14 +99,12 @@ export function watchLayout(el: HTMLElement, cb: () => void): () => void {
 }
 
 /* ───────────────────────── Scroll lock (со счётчиком) ───────────────────────── */
+
 let scrollLockCount = 0;
 let scrollLockPrevOverflow = '';
 let scrollLockPrevPadding = '';
-/**
- * Блокирует прокрутку body, пока активен хотя бы один оверлей.
- * Вложенные модалки/дроверы/bottom-sheet считаются счётчиком: исходный
- * overflow восстанавливается только после закрытия последнего.
- */
+
+/** Блокирует прокрутку body, пока активен хотя бы один оверлей. */
 export function useBodyScrollLock(active: boolean): void {
   useEffect(() => {
     if (!active || typeof document === 'undefined') return;
@@ -130,32 +127,27 @@ export function useBodyScrollLock(active: boolean): void {
 }
 
 /* ───────────────────────── Единый стек оверлеев ───────────────────────── */
-/** Базовый z-index модалок. Каждый следующий оверлей выше на OVERLAY_Z_STEP. */
+
 export const OVERLAY_BASE_Z = 1000;
 export const OVERLAY_Z_STEP = 10;
+
 let overlaySeq = 0;
 const overlayStack: number[] = [];
 const overlaySubscribers = new Set<() => void>();
 const notifyOverlayStack = () => { overlaySubscribers.forEach((fn) => fn()); };
 
 export interface OverlayLayer {
-  /** z-index корневого слоя оверлея. */
   zIndex: number;
-  /** Позиция в стеке (0 — самый нижний). */
   depth: number;
-  /** true, если оверлей верхний в стеке (для Escape/Enter/focus-trap). */
   isTopmost: () => boolean;
 }
 
-/**
- * Регистрирует оверлей в общем стеке и выдаёт его z-index.
- * Порядок определяется порядком открытия, а не положением в DOM:
- * confirm-диалог, открытый из просмотра фото, всегда рисуется выше.
- */
+/** Регистрирует оверлей в общем стеке и выдаёт его z-index. */
 export function useOverlayLayer(isOpen: boolean): OverlayLayer {
   const idRef = useRef(0);
   if (idRef.current === 0) idRef.current = ++overlaySeq;
   const [layer, setLayer] = useState({ zIndex: OVERLAY_BASE_Z, depth: 0 });
+
   useEffect(() => {
     const id = idRef.current;
     const sync = () => {
@@ -175,6 +167,7 @@ export function useOverlayLayer(isOpen: boolean): OverlayLayer {
       if (i !== -1) { overlayStack.splice(i, 1); notifyOverlayStack(); }
     };
   }, [isOpen]);
+
   const isTopmost = useCallback(
     () => overlayStack[overlayStack.length - 1] === idRef.current,
     [],
@@ -183,7 +176,9 @@ export function useOverlayLayer(isOpen: boolean): OverlayLayer {
 }
 
 /* ───────────────────────── Оверлеи / авто-refresh ───────────────────────── */
+
 const OVERLAY_SELECTORS = '[data-modal="true"],[data-dropdown="true"],[role="dialog"],[aria-modal="true"],dialog[open]';
+
 /** Открыт ли сейчас модал / дропдаун / любой другой оверлей. */
 export function isOverlayOpen(): boolean {
   return typeof document !== 'undefined' && !!document.querySelector(OVERLAY_SELECTORS);
@@ -192,11 +187,12 @@ export function isOverlayOpen(): boolean {
 export interface UseAutoRefreshOptions {
   /** Интервал между обновлениями, мс. @default 30_000 */
   intervalMs?: number;
-  /** Внешняя пауза (например, на время редактирования). */
+  /** Внешняя пауза. */
   paused?: boolean;
-  /** Случайный джиттер [0, jitterMs] — против синхронных залпов. @default 1000 */
+  /** Джиттер [0, jitterMs] — против синхронных залпов. @default 1000 */
   jitterMs?: number;
 }
+
 /** Периодически вызывает refetch, пока вкладка видима и нет оверлеев. */
 export function useAutoRefresh(
   refetch: () => void | Promise<void>,
@@ -215,33 +211,73 @@ export function useAutoRefresh(
 }
 
 /* ───────────────────────── Автофокус ───────────────────────── */
+
 export interface UseAutofocusOptions {
   /** Интервал попыток вернуть фокус, мс. @default 5000 */
   intervalMs?: number;
   /** Не перехватывать фокус, пока пользователь печатает в другом поле. @default true */
   skipWhenEditing?: boolean;
+  /** Не перехватывать фокус при активном выделении текста. @default true */
+  respectSelection?: boolean;
+  /**
+   * Пауза после скролла / колеса / нажатия клавиши / касания, мс.
+   * Пока человек листает таблицу, фокус не вырывается. 0 — выключить.
+   * @default 1500
+   */
+  activityPauseMs?: number;
   /** Внешняя пауза. */
   paused?: boolean;
 }
-/** Возвращает фокус на input, если нет оверлеев/контекстного меню и (опц.) никто не печатает. */
+
+/**
+ * Возвращает фокус на input (сканер штрихкодов, кассовый ввод),
+ * но не воюет с пользователем: пропускает оверлеи, контекстное меню,
+ * чужой ввод, выделение текста, недавний скролл и скрытую вкладку.
+ */
 export function useAutofocus(
   inputRef: RefObject<HTMLInputElement | null>,
-  { intervalMs = 5000, skipWhenEditing = true, paused = false }: UseAutofocusOptions = {},
+  {
+    intervalMs = 5000, skipWhenEditing = true, respectSelection = true,
+    activityPauseMs = 1500, paused = false,
+  }: UseAutofocusOptions = {},
 ): void {
   useEffect(() => {
     if (paused) return;
     let contextMenuOpen = false;
+    let lastActivity = 0;
+
     const onCtx = () => { contextMenuOpen = true; };
     const reset = () => { contextMenuOpen = false; };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') contextMenuOpen = false; };
+    const onActivity = () => { lastActivity = Date.now(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') contextMenuOpen = false;
+      lastActivity = Date.now();
+    };
+    const onScroll = () => { contextMenuOpen = false; lastActivity = Date.now(); };
+
     window.addEventListener('contextmenu', onCtx);
     window.addEventListener('mousedown', reset);
     window.addEventListener('keydown', onKey, true);
-    window.addEventListener('scroll', reset, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('wheel', onActivity, { passive: true });
+    window.addEventListener('pointerdown', onActivity, true);
+    window.addEventListener('touchstart', onActivity, { passive: true });
+
+    const hasTextSelection = (): boolean => {
+      if (!respectSelection || typeof document === 'undefined') return false;
+      const sel = document.getSelection?.();
+      return !!sel && !sel.isCollapsed && sel.toString().trim().length > 0;
+    };
+
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (activityPauseMs > 0 && Date.now() - lastActivity < activityPauseMs) return;
+      if (hasTextSelection()) return;
+
       const input = inputRef.current;
       if (contextMenuOpen || isOverlayOpen() || !input || input.disabled || input.readOnly) return;
       if (document.activeElement === input) return;
+
       if (skipWhenEditing) {
         const a = document.activeElement as HTMLElement | null;
         const tag = a?.tagName?.toLowerCase();
@@ -249,17 +285,22 @@ export function useAutofocus(
       }
       input.focus();
     }, intervalMs);
+
     return () => {
       window.clearInterval(id);
       window.removeEventListener('contextmenu', onCtx);
       window.removeEventListener('mousedown', reset);
       window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('scroll', reset, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('wheel', onActivity);
+      window.removeEventListener('pointerdown', onActivity, true);
+      window.removeEventListener('touchstart', onActivity);
     };
-  }, [inputRef, intervalMs, skipWhenEditing, paused]);
+  }, [inputRef, intervalMs, skipWhenEditing, respectSelection, activityPauseMs, paused]);
 }
 
 /* ───────────────────────── Дебаунс значения ───────────────────────── */
+
 /** Значение, «успокаивающееся» через delayMs. Для запросов — useFetch({ debounceMs }). */
 export function useDebouncedValue<T>(value: T, delayMs = 300): T {
   const [debounced, setDebounced] = useState(value);
@@ -274,6 +315,7 @@ export function useDebouncedValue<T>(value: T, delayMs = 300): T {
 }
 
 /* ───────────────────────── Размер элемента ───────────────────────── */
+
 /** Отслеживает размер DOM-элемента (SSR-safe). До первого измерения — { 0, 0 }. */
 export function useResizeObserver<T extends HTMLElement>(
   ref: RefObject<T | null>, debounceMs = 100,
@@ -300,16 +342,17 @@ export function useResizeObserver<T extends HTMLElement>(
 }
 
 /* ───────────────────────── Форма в модалке ───────────────────────── */
+
 /**
  * Состояние формы внутри модалки: сброс при открытии и при смене содержимого
- * initialData, isDirty, reset. Ссылочная нестабильность initialData (inline-объект
- * на каждом рендере) больше НЕ сбрасывает введённые пользователем данные.
+ * initialData, isDirty, reset. Ссылочная нестабильность initialData не сбрасывает ввод.
  */
 export function useModalForm<T extends Record<string, any>>(
   isOpen: boolean, initialData: Partial<T> | null, defaults: T,
 ) {
   const defaultsRef = useRef(defaults); defaultsRef.current = defaults;
   const initialRef = useRef(initialData); initialRef.current = initialData;
+
   const build = useCallback((): T => {
     const base = defaultsRef.current;
     const src = initialRef.current;
@@ -317,47 +360,79 @@ export function useModalForm<T extends Record<string, any>>(
     if (src) for (const k of Object.keys(base)) if (k in src) out[k] = (src as any)[k];
     return out as T;
   }, []);
+
   const [form, setForm] = useState<T>(build);
   const [snapshot, setSnapshot] = useState<T>(build);
   const initialKey = JSON.stringify(initialData ?? null);
+
   useEffect(() => {
     if (!isOpen) return;
     const next = build();
     setForm(next); setSnapshot(next);
   }, [isOpen, initialKey, build]);
+
   const setField = useCallback(<K extends keyof T>(key: K, value: T[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
   }, []);
+
   const reset = useCallback(() => { const next = build(); setForm(next); setSnapshot(next); }, [build]);
   const isDirty = JSON.stringify(form) !== JSON.stringify(snapshot);
   return { form, setForm, setField, reset, isDirty };
 }
 
 /* ───────────────────────── Ошибки запросов ───────────────────────── */
+
 export interface FetchErrorInfo {
-  /** URL запроса. */
   url: string;
-  /** HTTP-статус, если ответ был получен. */
   status: number | null;
 }
+
 type FetchErrorHandler = (message: string, info: FetchErrorInfo) => void;
 let fetchErrorHandler: FetchErrorHandler | null = null;
-/**
- * Глобальный показ ошибок загрузки. FeedbackProvider регистрирует тосты —
- * страницам не нужно читать error вручную. Возвращает функцию отписки.
- */
+
+/** Глобальный показ ошибок загрузки. Возвращает функцию отписки. */
 export function setFetchErrorHandler(handler: FetchErrorHandler | null): () => void {
   fetchErrorHandler = handler;
   return () => { if (fetchErrorHandler === handler) fetchErrorHandler = null; };
 }
+
+/** Максимальная длина серверного текста в тосте (обрезаем с «…», не выбрасываем). */
+const SERVER_TEXT_MAX = 240;
+
+/** Технические строки axios, которые пользователю показывать бессмысленно. */
+const TECHNICAL_ERROR = /^(network error|request failed with status code \d+|timeout of \d+ms exceeded|canceled|aborted)$/i;
+
+/**
+ * Нормализует серверный/пользовательский текст ошибки:
+ * схлопывает пробелы, отсеивает HTML-страницы и усекает длинное с «…».
+ * Раньше текст > 200 символов выбрасывался целиком — пользователь видел заглушку.
+ */
+function cleanErrorText(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const s = raw.replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (/^<!doctype html|^<html|^<\?xml/i.test(s)) return '';
+  if (TECHNICAL_ERROR.test(s)) return '';
+  return s.length > SERVER_TEXT_MAX ? `${s.slice(0, SERVER_TEXT_MAX - 1).trimEnd()}…` : s;
+}
+
+/** Текст ошибки из тела ответа axios (объект, строка). */
+function serverTextOf(data: unknown): string {
+  if (typeof data === 'string') return cleanErrorText(data);
+  if (data && typeof data === 'object') {
+    const d = data as { error?: unknown; message?: unknown };
+    return cleanErrorText(d.error) || cleanErrorText(d.message);
+  }
+  return '';
+}
+
 /** Разбор ошибки запроса в понятное сообщение + HTTP-статус. */
 export function describeFetchError(e: unknown): { message: string; status: number | null } {
   if (axios.isAxiosError(e)) {
     const status = e.response?.status ?? null;
-    const data = e.response?.data as { error?: string; message?: string } | undefined;
-    const serverText = typeof data?.error === 'string' ? data.error
-      : typeof data?.message === 'string' ? data.message : '';
-    if (serverText && serverText.length <= 200) return { message: serverText, status };
+    const serverText = serverTextOf(e.response?.data);
+    if (serverText) return { message: serverText, status };
+
     if (e.code === 'ECONNABORTED') return { message: 'Сервер не отвечает — превышено время ожидания', status };
     if (!e.response) return { message: 'Нет соединения с сервером', status: null };
     if (status === 401) return { message: 'Сессия истекла — войдите заново', status };
@@ -367,10 +442,45 @@ export function describeFetchError(e: unknown): { message: string; status: numbe
     if (status && status >= 500) return { message: `Ошибка сервера (${status}). Попробуйте позже`, status };
     return { message: `Не удалось загрузить данные (${status ?? 'сеть'})`, status };
   }
+
+  // Обычный Error из mutationFn (парсинг файла, валидация) — текст сохраняем.
+  if (e instanceof Error) {
+    const text = cleanErrorText(e.message);
+    if (text) return { message: text, status: null };
+  }
   return { message: 'Не удалось загрузить данные', status: null };
 }
 
+/**
+ * Асинхронная версия: умеет читать серверную ошибку из Blob-ответа
+ * (экспорт с responseType: 'blob'). Длинный текст усекается, а не теряется.
+ */
+export async function describeFetchErrorAsync(
+  e: unknown,
+): Promise<{ message: string; status: number | null }> {
+  if (axios.isAxiosError(e)) {
+    const status = e.response?.status ?? null;
+    const data = e.response?.data;
+    if (typeof Blob !== 'undefined' && data instanceof Blob) {
+      try {
+        const text = await data.text();
+        if (text) {
+          try {
+            const json = JSON.parse(text);
+            const fromJson = serverTextOf(json);
+            if (fromJson) return { message: fromJson, status };
+          } catch { /* не JSON — показываем текст как есть */ }
+          const plain = cleanErrorText(text);
+          if (plain) return { message: plain, status };
+        }
+      } catch { /* не удалось прочитать Blob */ }
+    }
+  }
+  return describeFetchError(e);
+}
+
 /* ───────────────────────── GET-запросы ───────────────────────── */
+
 export interface UseFetchOptions<T> {
   /** Дебаунс изменения url/params, мс. Первый запрос — сразу. @default 0 */
   debounceMs?: number;
@@ -378,24 +488,25 @@ export interface UseFetchOptions<T> {
   initialData?: T | null;
   /** Не делать автоматический запрос — только через refetch(). */
   skip?: boolean;
-  /** Преобразование ответа. Identity не перезапрашивает — читается через ref. */
+  /** Преобразование ответа. */
   select?: (raw: T) => T;
   /** Сбрасывать data при url === null. @default false */
   resetOnNull?: boolean;
-  /** Явный axios-клиент. По умолчанию — клиент модуля (AppProvider) или глобальный axios. */
+  /** Явный axios-клиент. */
   client?: AxiosInstance;
   /** Не показывать ошибку глобально (тостом). @default false */
   silent?: boolean;
 }
+
 export interface UseFetchResult<T> {
   data: T | null;
   loading: boolean;
   error: string | null;
-  /** HTTP-статус последней ошибки (null — сеть/отмена/успех). */
   status: number | null;
   /** Принудительный запрос без дебаунса; отменяет текущий in-flight. */
   refetch: () => Promise<void>;
 }
+
 function serializeParams(params?: Record<string, any> | URLSearchParams | null): string {
   if (!params) return '';
   if (params instanceof URLSearchParams) return params.toString();
@@ -410,14 +521,15 @@ function serializeParams(params?: Record<string, any> | URLSearchParams | null):
   }
   return parts.join('&');
 }
+
 function isAbortError(e: unknown): boolean {
   if (axios.isCancel(e)) return true;
   const a = e as any;
   return !!a && (a.code === 'ERR_CANCELED' || a.name === 'AbortError' || a.name === 'CanceledError');
 }
+
 /**
  * GET-запрос с защитой от гонок, отменой in-flight, дебаунсом и состоянием загрузки.
- * Клиент: options.client → FetchClientContext (createAppModule) → axios.
  * Ошибка попадает в error/status И в глобальный обработчик (тост), если не silent.
  */
 export function useFetch<T = any>(
@@ -428,18 +540,22 @@ export function useFetch<T = any>(
   const { debounceMs = 0, initialData, skip = false, select, resetOnNull = false, client, silent = false } = options;
   const ctxClient = useContext(FetchClientContext);
   const http = client ?? ctxClient ?? axios;
+
   const [data, setData] = useState<T | null>(initialData !== undefined ? initialData : null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<number | null>(null);
+
   const reqIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const paramsRef = useRef(params); paramsRef.current = params;
   const selectRef = useRef(select); selectRef.current = select;
   const initialRef = useRef(initialData); initialRef.current = initialData;
   const silentRef = useRef(silent); silentRef.current = silent;
+
   const paramsKey = serializeParams(params);
   const urlKey = url ?? '';
+
   const fetchData = useCallback(async (signal?: AbortSignal) => {
     if (!urlKey) return;
     const reqId = ++reqIdRef.current;
@@ -459,6 +575,7 @@ export function useFetch<T = any>(
       if (reqId === reqIdRef.current) setLoading(false);
     }
   }, [urlKey, http]);
+
   const firstRun = useRef(true);
   useEffect(() => {
     abortRef.current?.abort();
@@ -480,6 +597,7 @@ export function useFetch<T = any>(
     run();
     return () => controller.abort();
   }, [url, paramsKey, debounceMs, skip, resetOnNull, fetchData]);
+
   const refetch = useCallback(async () => {
     if (!url) return;
     abortRef.current?.abort();
@@ -487,82 +605,72 @@ export function useFetch<T = any>(
     abortRef.current = controller;
     await fetchData(controller.signal);
   }, [url, fetchData]);
+
   return { data, loading, error, status, refetch };
 }
 
 /* ───────────────────────── Защита от ложного тача при скролле ───────────────────────── */
+
 export interface ScrollGuardResult {
-  /** Повесить на контейнер как onPointerDown. */
   onPointerDown: (e: React.PointerEvent) => void;
-  /** Повесить на контейнер как onPointerMove. */
   onPointerMove: (e: React.PointerEvent) => void;
-  /** Повесить на контейнер как onPointerUp. */
   onPointerUp: (e: React.PointerEvent) => void;
-  /** true если текущий жест — скролл (смещение > порога). */
   isScrolling: () => boolean;
-  /** Сброс состояния. */
   reset: () => void;
 }
-/**
- * Отличает скролл-жест от тапа: если вертикальное/горизонтальное смещение
- * между pointerdown и pointerup превышает threshold, жест считается скроллом.
- * Используется в полях и селектах, чтобы свайп по списку не открывал дропдаун
- * и не фокусировал инпут.
- */
+
+/** Отличает скролл-жест от тапа по порогу смещения. */
 export function useScrollGuard(threshold = 10): ScrollGuardResult {
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
   const scrolling = useRef(false);
+
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     if (e.pointerType !== 'touch') return;
     start.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
     scrolling.current = false;
   }, []);
+
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     if (!start.current || e.pointerId !== start.current.id) return;
     const dx = Math.abs(e.clientX - start.current.x);
     const dy = Math.abs(e.clientY - start.current.y);
     if (dx > threshold || dy > threshold) scrolling.current = true;
   }, [threshold]);
+
   const onPointerUp = useCallback((e: React.PointerEvent) => {
     if (e.pointerId !== start.current?.id) return;
-    // Не сбрасываем сразу — даём прочитать состояние в обработчиках клика/фокуса
     requestAnimationFrame(() => { scrolling.current = false; start.current = null; });
   }, []);
+
   const isScrolling = useCallback(() => scrolling.current, []);
   const reset = useCallback(() => { scrolling.current = false; start.current = null; }, []);
   return { onPointerDown, onPointerMove, onPointerUp, isScrolling, reset };
 }
 
 /* ───────────────────────── Полноэкранный режим ───────────────────────── */
+
 export interface UseFullscreenResult {
-  /** true если документ сейчас в полноэкранном режиме. */
   isFullscreen: boolean;
-  /** Поддерживает ли браузер Fullscreen API для документа. */
   isSupported: boolean;
-  /** Войти в полноэкранный режим. */
   enter: () => Promise<void>;
-  /** Выйти из полноэкранного режима. */
   exit: () => Promise<void>;
-  /** Переключить. */
   toggle: () => Promise<void>;
 }
-/** Текущий fullscreen-элемент с учётом префиксов (Safari/iOS). */
+
 function currentFullscreenElement(): Element | null {
   if (typeof document === 'undefined') return null;
   const d = document as any;
   return document.fullscreenElement ?? d.webkitFullscreenElement ?? d.msFullscreenElement ?? null;
 }
-/**
- * Управление полноэкранным режимом браузера (скрывает адресную строку,
- * нижнюю навигацию и вкладки). Состояние синхронизируется с реальным,
- * включая выход системной кнопкой и webkit-реализации.
- */
+
+/** Управление полноэкранным режимом браузера с учётом префиксов. */
 export function useFullscreen(): UseFullscreenResult {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => !!currentFullscreenElement());
   const isSupported = typeof document !== 'undefined' && (() => {
     const el = document.documentElement as any;
     return !!(el.requestFullscreen ?? el.webkitRequestFullscreen ?? el.msRequestFullscreen);
   })();
+
   const enter = useCallback(async () => {
     if (typeof document === 'undefined') return;
     const el = document.documentElement as any;
@@ -571,6 +679,7 @@ export function useFullscreen(): UseFullscreenResult {
     try { await rfs.call(el); } catch { /* ignore */ }
     setIsFullscreen(!!currentFullscreenElement());
   }, []);
+
   const exit = useCallback(async () => {
     if (typeof document === 'undefined') return;
     const doc = document as any;
@@ -580,9 +689,11 @@ export function useFullscreen(): UseFullscreenResult {
     }
     setIsFullscreen(!!currentFullscreenElement());
   }, []);
+
   const toggle = useCallback(async () => {
     if (currentFullscreenElement()) await exit(); else await enter();
   }, [enter, exit]);
+
   useEffect(() => {
     const handler = () => setIsFullscreen(!!currentFullscreenElement());
     handler();
@@ -595,15 +706,12 @@ export function useFullscreen(): UseFullscreenResult {
       document.removeEventListener('MSFullscreenChange', handler);
     };
   }, []);
+
   return { isFullscreen, isSupported, enter, exit, toggle };
 }
 
 /* ───────────────────── Кнопка «Назад» и модалки ───────────────────── */
-/**
- * Стек открытых модалок. В истории браузера держим РОВНО ОДНУ запись на весь
- * стек: «Назад» закрывает верхнюю модалку и, если стек не пуст, переустанавливает
- * запись для следующей. Никаких «осиротевших» записей и лишних нажатий «Назад».
- */
+
 const backStack: string[] = [];
 const backHandlers = new Map<string, () => void>();
 let backArmed = false;
@@ -611,6 +719,7 @@ let backIgnorePop = 0;
 let backDisarmTimer: number | null = null;
 let backSeq = 0;
 let backListenerInstalled = false;
+
 function armBackEntry(): void {
   if (typeof window === 'undefined' || backArmed) return;
   window.history.pushState({ kbsModal: true }, '');
@@ -619,7 +728,6 @@ function armBackEntry(): void {
 function cancelBackDisarm(): void {
   if (backDisarmTimer !== null) { window.clearTimeout(backDisarmTimer); backDisarmTimer = null; }
 }
-/** Отложенный возврат: StrictMode-повторный mount успевает его отменить. */
 function scheduleBackDisarm(): void {
   cancelBackDisarm();
   backDisarmTimer = window.setTimeout(() => {
@@ -646,19 +754,14 @@ function installBackListener(): void {
     if (backStack.length > 0) armBackEntry();
   });
 }
-/**
- * Интеграция с аппаратной/браузерной кнопкой «Назад»: нажатие закрывает
- * верхнюю модалку вместо перехода на предыдущую страницу.
- * При программном закрытии запись аккуратно убирается из истории.
- *
- * @param isOpen  открыта ли модалка
- * @param onClose колбэк закрытия
- */
+
+/** Аппаратная «Назад» закрывает верхнюю модалку вместо ухода со страницы. */
 export function useHistoryBackClose(isOpen: boolean, onClose: () => void): void {
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const idRef = useRef('');
   if (!idRef.current) idRef.current = `kbs-back-${++backSeq}`;
+
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
     installBackListener();
@@ -676,32 +779,22 @@ export function useHistoryBackClose(isOpen: boolean, onClose: () => void): void 
   }, [isOpen]);
 }
 
-/**
- * Возвращает `true`, когда вкладка видима. Используется для паузы поллинга
- * и автообновления в скрытой вкладке: сетевые запросы не выполняются в фоне,
- * при возврате на вкладку наблюдение возобновляется. Экономит запросы и батарею.
- */
+/** true, когда вкладка видима. Для паузы поллинга в фоне. */
 export function usePageVisibility(): boolean {
   const [visible, setVisible] = useState(() =>
     typeof document !== 'undefined' ? !document.hidden : true,
   );
-
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const handler = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', handler);
-    handler(); // синхронизируемся при монтировании
+    handler();
     return () => document.removeEventListener('visibilitychange', handler);
   }, []);
-
   return visible;
 }
 
-/**
- * Дебаунс ФУНКЦИИ, а не значения: возвращает обёртку, откладывающую вызов на
- * `delayMs`. `cancel()` отменяет отложенный вызов, `flush()` выполняет его немедленно.
- * Полезно для поиска/фильтрации и любых сценариев, где нужно дебаунсить сам вызов.
- */
+/** Дебаунс ФУНКЦИИ с cancel() и flush(). */
 export function useDebouncedCallback<T extends (...args: any[]) => any>(
   fn: T,
   delayMs = 300,
@@ -727,20 +820,17 @@ export function useDebouncedCallback<T extends (...args: any[]) => any>(
     }
   }, []);
 
-  // Сбрасываем таймер при размонтировании.
   useEffect(() => cancel, [cancel]);
 
   const debounced = useCallback(
     (...args: Parameters<T>) => {
       argsRef.current = args;
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-
       if (delayMs <= 0) {
         fnRef.current(...args);
         argsRef.current = null;
         return;
       }
-
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
         if (argsRef.current) {
@@ -755,84 +845,118 @@ export function useDebouncedCallback<T extends (...args: any[]) => any>(
   return Object.assign(debounced, { cancel, flush });
 }
 
-/**
- * Асинхронная версия `describeFetchError`. Умеет читать серверную ошибку из
- * `Blob`-ответа: например, при экспорте с `responseType: 'blob'`, когда сервер
- * вернул ошибку в виде файла. Сначала пытается распарсить текст как JSON
- * (`error` / `message`), иначе показывает сам текст. Если прочитать не удалось
- * или тело не является ошибочным ответом — возвращает результат синхронного разбора.
- */
-export async function describeFetchErrorAsync(
-  e: unknown,
-): Promise<{ message: string; status: number | null }> {
-  if (axios.isAxiosError(e)) {
-    const status = e.response?.status ?? null;
-    const data = e.response?.data;
+/* ───────────────────────── Мутации ───────────────────────── */
 
-    if (typeof Blob !== 'undefined' && data instanceof Blob) {
-      try {
-        const text = await data.text();
-        if (text) {
-          try {
-            const json = JSON.parse(text);
-            if (json && typeof json === 'object') {
-              const serverText =
-                typeof json.error === 'string' ? json.error
-                : typeof json.message === 'string' ? json.message
-                : '';
-              if (serverText && serverText.length <= 200) return { message: serverText, status };
-            }
-          } catch { /* не JSON — показываем текст как есть */ }
-          if (text.length <= 200) return { message: text, status };
-        }
-      } catch { /* не удалось прочитать Blob */ }
-    }
-  }
-  return describeFetchError(e);
+/** Позиция config в аргументах методов axios. */
+const SIGNAL_CONFIG_INDEX: Record<string, number> = {
+  request: 0,
+  get: 1, delete: 1, head: 1, options: 1,
+  post: 2, put: 2, patch: 2, postForm: 2, putForm: 2, patchForm: 2,
+};
+
+function mergeSignal(config: unknown, signal: AbortSignal): any {
+  const cfg = config && typeof config === 'object' ? (config as Record<string, unknown>) : {};
+  // Явный сигнал потребителя приоритетнее — он управляет отменой сам.
+  return cfg.signal ? cfg : { ...cfg, signal };
 }
+
+/**
+ * Клиент с автоматически подмешанным AbortSignal во все запросы.
+ * Сигнатура mutationFn(client, ...args) не меняется — существующий код
+ * получает отмену «бесплатно», без правок на страницах.
+ */
+function withRequestSignal(client: AxiosInstance, signal: AbortSignal): AxiosInstance {
+  if (typeof Proxy === 'undefined') return client;
+  return new Proxy(client, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      const key = String(prop);
+      const idx = SIGNAL_CONFIG_INDEX[key];
+      if (idx === undefined) return value.bind(target);
+      return (...args: any[]) => {
+        const next = [...args];
+        if (key === 'request') {
+          if (next[0] && typeof next[0] === 'object') next[0] = mergeSignal(next[0], signal);
+          else next[1] = mergeSignal(next[1], signal);
+        } else {
+          next[idx] = mergeSignal(next[idx], signal);
+        }
+        return value.apply(target, next);
+      };
+    },
+    apply(target, _thisArg, args) {
+      const next = [...args];
+      if (next[0] && typeof next[0] === 'object') next[0] = mergeSignal(next[0], signal);
+      else next[1] = mergeSignal(next[1], signal);
+      return Reflect.apply(target, target, next);
+    },
+  }) as AxiosInstance;
+}
+
+/** Почему мутация была отменена. */
+export type MutationCancelReason = 'abort' | 'superseded' | 'unmount';
 
 export interface UseMutationOptions<TData = any, TArgs extends any[] = any[]> {
   /** Явный клиент — приоритетнее клиента модуля и глобального axios. */
   client?: AxiosInstance;
   /** Не показывать ошибку глобальным обработчиком (тостом). @default false */
   silent?: boolean;
-  /** Колбэк успеха: показать тост, закрыть модалку и т.п. */
+  /** Колбэк успеха. */
   onSuccess?: (data: TData) => void;
-  /** Колбэк ошибки, если нужна своя обработка. */
+  /** Колбэк ошибки (для отменённых НЕ вызывается). */
   onError?: (error: unknown, info: { message: string; status: number | null }) => void;
-  /** Вызывается после успешной мутации (например, `refetch` списка). */
+  /** Колбэк отмены: abort() / более новый вызов / размонтирование. */
+  onCancel?: (reason: MutationCancelReason) => void;
+  /** Вызывается после успешной мутации (например, refetch списка). */
   refetch?: () => void | Promise<void>;
-  /** Сбрасывать ли `error`/`status` при новом вызове. @default true */
+  /** Сбрасывать error/status при новом вызове. @default true */
   resetOnRun?: boolean;
+  /**
+   * Отменять предыдущий незавершённый вызов при новом.
+   * Для POST/DELETE по умолчанию выключено — двойная отправка не должна
+   * обрывать уже ушедший на сервер запрос. @default false
+   */
+  abortPrevious?: boolean;
+  /** Отменять незавершённый запрос при размонтировании. @default true */
+  abortOnUnmount?: boolean;
+}
+
+export interface MutationRunResult<TData> {
+  ok: boolean;
+  data: TData | null;
+  error: unknown;
+  /** Запрос отменён — это НЕ ошибка. */
+  canceled: boolean;
+  /** Существует более новый вызов этой же мутации (результат устарел). */
+  superseded: boolean;
 }
 
 export interface UseMutationResult<TData = any, TArgs extends any[] = any[]> {
-  /** Выполнить мутацию. Возвращает `{ ok, data, error }`. */
-  run: (...args: TArgs) => Promise<{ ok: boolean; data: TData | null; error: unknown }>;
-  /** Данные последнего успешного вызова. */
+  run: (...args: TArgs) => Promise<MutationRunResult<TData>>;
+  /** Отменить текущий запрос. */
+  abort: () => void;
+  /** Сбросить data / error / status. */
+  reset: () => void;
   data: TData | null;
-  /** Сообщение об ошибке последнего вызова (через `describeFetchError`). */
   error: string | null;
-  /** HTTP-статус последней ошибки (или сеть/отмена). */
   status: number | null;
-  /** Идёт ли мутация. */
   loading: boolean;
 }
 
 /**
- * Мутация (POST / PUT / DELETE и т.п.) с состоянием загрузки, автоматической
- * обработкой ошибок через глобальный обработчик (тост, если не `silent`) и
- * опциональными колбэками. Избавляет страницы от ручного `try/catch` +
- * `describeFetchError` и повторяющегося кода.
+ * Мутация (POST / PUT / DELETE) с загрузкой, автоматическим тостом ошибки
+ * и корректной отменой.
  *
- * Первым аргументом `mutationFn` получает клиент — тот же, что у `useFetch`
- * и `useHttpClient` (`options.client →` клиент модуля `→` глобальный axios).
+ * Отмена (abort / более новый вызов / размонтирование) НЕ считается ошибкой:
+ * тост не показывается, onError не вызывается, run() возвращает
+ * { ok: false, canceled: true } — страница не закрывает модалку «как при успехе».
  *
  * @example
  * const save = useMutation((client, payload) => client.put('/api/x', payload), {
  *   refetch: list.refetch,
  * });
- * const { ok } = await save.run(payload);
+ * const { ok, canceled } = await save.run(payload);
  * if (ok) { setModalOpen(false); toast.success('Сохранено'); }
  */
 export function useMutation<TData = any, TArgs extends any[] = any[]>(
@@ -847,46 +971,105 @@ export function useMutation<TData = any, TArgs extends any[] = any[]>(
   const [data, setData] = useState<TData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<number | null>(null);
-  const runIdRef = useRef(0);
 
+  const runIdRef = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const fnRef = useRef(mutationFn);
   fnRef.current = mutationFn;
 
-  const run = useCallback(
-    async (...args: TArgs) => {
-      const runId = ++runIdRef.current;
-      if (optionsRef.current.resetOnRun !== false) {
-        setError(null);
-        setStatus(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (optionsRef.current.abortOnUnmount !== false && controllerRef.current) {
+        controllerRef.current.abort();
+        optionsRef.current.onCancel?.('unmount');
       }
-      setLoading(true);
-      try {
-        const result = await fnRef.current(client, ...args);
-        if (runId !== runIdRef.current) return { ok: false, data: null, error: null };
-        setData(result);
-        setLoading(false);
-        optionsRef.current.onSuccess?.(result);
-        if (optionsRef.current.refetch) await optionsRef.current.refetch();
-        return { ok: true, data: result, error: null };
-      } catch (e) {
-        if (runId !== runIdRef.current) return { ok: false, data: null, error: e };
-        const info = await describeFetchErrorAsync(e);
-        setError(info.message);
-        setStatus(info.status);
-        setLoading(false);
-        if (!optionsRef.current.silent) {
-          try {
-            fetchErrorHandler?.(info.message, { url: 'mutation', status: info.status });
-          } catch { /* ignore */ }
-        }
-        optionsRef.current.onError?.(e, info);
-        return { ok: false, data: null, error: e };
-      }
-    },
-    [client],
-  );
+      controllerRef.current = null;
+    };
+  }, []);
 
-  return { run, data, error, status, loading };
+  const abort = useCallback(() => {
+    const controller = controllerRef.current;
+    if (!controller) return;
+    controllerRef.current = null;
+    controller.abort();
+  }, []);
+
+  const reset = useCallback(() => {
+    if (!mountedRef.current) return;
+    setData(null); setError(null); setStatus(null);
+  }, []);
+
+  const run = useCallback(async (...args: TArgs): Promise<MutationRunResult<TData>> => {
+    const runId = ++runIdRef.current;
+    const opts = optionsRef.current;
+
+    if (opts.abortPrevious && controllerRef.current) controllerRef.current.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+
+    if (opts.resetOnRun !== false) { setError(null); setStatus(null); }
+    setLoading(true);
+
+    const cancelResult = (e: unknown): MutationRunResult<TData> => {
+      const superseded = runId !== runIdRef.current;
+      const reason: MutationCancelReason = !mountedRef.current ? 'unmount'
+        : superseded ? 'superseded' : 'abort';
+      if (controllerRef.current === controller) controllerRef.current = null;
+      // loading снимает только актуальный вызов.
+      if (mountedRef.current && !superseded) setLoading(false);
+      optionsRef.current.onCancel?.(reason);
+      return { ok: false, data: null, error: e, canceled: true, superseded };
+    };
+
+    try {
+      const scoped = withRequestSignal(client, controller.signal);
+      const result = await fnRef.current(scoped, ...args);
+
+      if (controller.signal.aborted || isAbortError(result)) return cancelResult(null);
+      if (!mountedRef.current) {
+        return { ok: false, data: result ?? null, error: null, canceled: true, superseded: false };
+      }
+      if (runId !== runIdRef.current) {
+        // Поздний ответ вытесненного вызова — не ошибка, но и не успех.
+        return { ok: false, data: result ?? null, error: null, canceled: false, superseded: true };
+      }
+
+      setData(result);
+      setLoading(false);
+      if (controllerRef.current === controller) controllerRef.current = null;
+      optionsRef.current.onSuccess?.(result);
+      if (optionsRef.current.refetch) await optionsRef.current.refetch();
+      return { ok: true, data: result, error: null, canceled: false, superseded: false };
+    } catch (e) {
+      if (isAbortError(e) || controller.signal.aborted) return cancelResult(e);
+      if (!mountedRef.current) {
+        return { ok: false, data: null, error: e, canceled: true, superseded: false };
+      }
+      if (runId !== runIdRef.current) {
+        return { ok: false, data: null, error: e, canceled: false, superseded: true };
+      }
+
+      const info = await describeFetchErrorAsync(e);
+      if (!mountedRef.current || runId !== runIdRef.current) {
+        return { ok: false, data: null, error: e, canceled: false, superseded: true };
+      }
+      setError(info.message);
+      setStatus(info.status);
+      setLoading(false);
+      if (controllerRef.current === controller) controllerRef.current = null;
+
+      if (!optionsRef.current.silent) {
+        try { fetchErrorHandler?.(info.message, { url: 'mutation', status: info.status }); } catch { /* ignore */ }
+      }
+      optionsRef.current.onError?.(e, info);
+      return { ok: false, data: null, error: e, canceled: false, superseded: false };
+    }
+  }, [client]);
+
+  return { run, abort, reset, data, error, status, loading };
 }

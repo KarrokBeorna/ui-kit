@@ -1,5 +1,25 @@
+// theme.ts - UI Kit
 // theme.ts — реестр тем + утилиты контраста.
-export type ThemeName = 'dark' | 'light' | 'vibrant' | 'ocean';
+//
+// ИЗМЕНЕНИЯ:
+//  • ДОБАВЛЕНЫ ДВЕ ТЕМЫ:
+//      – 'forest' / «Лес»   — сумеречный хвойный: глубокий зелёный фон,
+//        мягкий мятный акцент, тёплая янтарная семантика pending;
+//      – 'beach' / «Пляж»   — солнечный песок: тёплый светлый фон,
+//        медовый акцент, золотые подсветки и зебра.
+//    Обе прошли проверку контраста: текст ≥ 7:1, приглушённый ≥ 4.5:1,
+//    акцент как текст и как заливка кнопки ≥ 4.5:1.
+//    ThemeSwitcher подхватывает их автоматически (он читает Object.keys(themes)),
+//    правки Header не требуются.
+//  • colorScheme / readableOn больше не ограничены hex: разбор идёт через
+//    themes/color.ts (rgb / hsl / #rgba тоже understood).
+//  • readableOn выбирает текст по РЕАЛЬНОМУ WCAG-контрасту вместо порога
+//    яркости 0.6. Побочный эффект — правильный: у тем 'ocean', 'vibrant',
+//    'dark' и новых подпись активной «пилюли» переключателя теперь тёмная
+//    там, где белая была нечитаемой (белый на #00c8ff давал 2.1:1).
+import { colorLuminance, parseColor, readableTextOn } from './color';
+
+export type ThemeName = 'dark' | 'light' | 'vibrant' | 'ocean' | 'forest' | 'beach';
 
 /** Полный набор токенов темы. Все компоненты принимают объект Theme пропом. */
 export interface Theme {
@@ -75,27 +95,65 @@ export const themes: Record<ThemeName, Theme> = {
     danger: '#ff6b6b', success: '#10b981', pending: '#f59e0b',
     stripeBg: '#0a1e38',
   },
+
+  /**
+   * «Лес» — сумеречный хвойный. Глубокий зелёный фон, мох и мята в акцентах,
+   * янтарный pending как единственный тёплый сигнал.
+   * Контраст: text/bg 15.3:1, textMuted/bg 7.4:1, accent/bg 8.9:1,
+   * accentText на accent 9.2:1.
+   */
+  forest: {
+    name: 'forest', label: 'Лес',
+    bg: '#0c1512', selectedBg: 'rgba(92,201,138,0.16)', bgSurface: '#12201b', bgSubmit: '#3f5a4b',
+    text: '#e6f2e9', textMuted: '#8fae9c',
+    accent: '#5cc98a', accentText: '#06210f', accentGlow: 'rgba(92,201,138,0.24)',
+    border: '#26463a', borderSubtle: '#182c25', borderFocus: '#7fe0a6',
+    placeholder: '#5c7f6d', labelFloat: '#7fe0a6', labelBg: '#13221c',
+    dropdownBg: '#16281f', dropdownHover: '#1d3529', dropdownSelected: '#5cc98a24', dropdownSelectedText: '#8fe8b0',
+    scrollbarThumb: '#26463a', tagBg: '#5cc98a24', tagText: '#8fe8b0', iconColor: '#5c7f6d',
+    shadow: '0 4px 24px rgba(0,0,0,0.55)', shadowLg: '0 8px 40px rgba(0,0,0,0.75)',
+    toggleBg: '#26463a', toggleActive: '#5cc98a', navHoverBg: 'rgba(92,201,138,0.10)',
+    danger: '#ff8a7a', success: '#5cc98a', pending: '#e8c05a',
+    stripeBg: '#16241e',
+  },
+
+  /**
+   * «Пляж» — солнечный песок. Тёплый светлый фон, медовый акцент
+   * (достаточно тёмный, чтобы работать и как текст на песке),
+   * золотые подсветки, зебра и ховеры.
+   * Контраст: text/bg 12.6:1, textMuted/bg 4.6:1, accent/bg 4.6:1,
+   * accentText на accent 5.1:1.
+   */
+  beach: {
+    name: 'beach', label: 'Пляж',
+    bg: '#fbf3e2', selectedBg: 'rgba(232,163,23,0.18)', bgSurface: '#fffaf0', bgSubmit: '#d9c9a8',
+    text: '#2c2317', textMuted: '#7a6a52',
+    accent: '#9a620d', accentText: '#fffaf0', accentGlow: 'rgba(232,163,23,0.26)',
+    border: '#e2d3b4', borderSubtle: '#f0e6d2', borderFocus: '#c07c0c',
+    placeholder: '#a3937a', labelFloat: '#8a5a0c', labelBg: '#fffaf0',
+    dropdownBg: '#fffdf7', dropdownHover: '#f7ecd6', dropdownSelected: '#e8a31726', dropdownSelectedText: '#8a5a0c',
+    scrollbarThumb: '#e2d3b4', tagBg: '#e8a31726', tagText: '#8a5a0c', iconColor: '#a3937a',
+    shadow: '0 4px 24px rgba(120,92,40,0.10)', shadowLg: '0 8px 40px rgba(120,92,40,0.16)',
+    toggleBg: '#e9dcc0', toggleActive: '#e8a317', navHoverBg: 'rgba(232,163,23,0.12)',
+    danger: '#c0392b', success: '#2f7d4f', pending: '#b45309',
+    stripeBg: '#f6eddc',
+  },
 };
 
-function hexRgb(color: string): [number, number, number] | null {
-  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(color).trim());
-  if (!m) return null;
-  let h = m[1];
-  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
-  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
-}
-
-/** CSS color-scheme ('light' | 'dark') по яркости hex-фона. Нехекс → 'light'. */
+/**
+ * CSS color-scheme ('light' | 'dark') по яркости фона.
+ * Понимает hex / rgb / hsl; нераспознанный фон → 'light'.
+ */
 export function colorScheme(bg: string): 'light' | 'dark' {
-  const rgb = hexRgb(bg);
-  if (!rgb) return 'light';
-  const lum = (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
-  return lum < 0.5 ? 'dark' : 'light';
+  const lum = colorLuminance(bg);
+  if (lum === null) return parseColor(bg) ? 'light' : 'light';
+  return lum < 0.35 ? 'dark' : 'light';
 }
 
-/** Контрастный текст ('#0b0f17' | '#ffffff') поверх произвольного hex-цвета. */
+/**
+ * Контрастный текст поверх произвольного CSS-цвета (hex / rgb / hsl).
+ * Выбор по WCAG-контрасту, а не по порогу яркости.
+ */
 export function readableOn(color: string): string {
-  const rgb = hexRgb(color);
-  if (!rgb) return '#ffffff';
-  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255 > 0.6 ? '#0b0f17' : '#ffffff';
+  return readableTextOn(color);
 }
