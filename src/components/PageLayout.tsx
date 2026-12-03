@@ -1,19 +1,26 @@
+// PageLayout.tsx - UI Kit
 // PageLayout.tsx — каркас страницы: Header + заголовок + контент + футер.
 //
-// ИЗМЕНЕНИЯ (Блок 2):
-//  • Проп mergeMobileHeader (default true): на мобильном при наличии
-//    блока «заголовок + Actions» полноценный Header не рендерится —
-//    бургер + иконка сервиса встраиваются в строку заголовка страницы.
-//  • При скрытии шапки добавляется paddingTop с safe-area-inset-top.
-//
-// ИЗМЕНЕНИЯ (Блок 3):
-//  • Проп allowFullscreen (default false): кнопка полноэкранного режима
-//    рядом с заголовком. Скрывает браузерные элементы (адресная строка,
-//    навигация) через Fullscreen API.
+// ИЗМЕНЕНИЯ (shorthand vs longhand, тот же класс конфликта, что и в Pagination):
+//  • Ссылка автора в футере больше не задаёт inline `color` и `borderBottom`.
+//    Inline-shorthand перебивал CSS-правила `.kbs-footer-link:hover` /
+//    `:focus-visible` (они пишут longhand `border-bottom-color` и `color`),
+//    из-за чего подсветка при наведении и клавиатурном фокусе НЕ работала.
+//    Цвет и рамка ссылки теперь целиком принадлежат CSS — hover/focus/active
+//    дают видимый отклик, а тема по-прежнему управляет ими через переменную
+//    --kbs-footer-accent.
+//  • Прозрачность футера тоже перенесена в CSS: inline `opacity: .6` блокировал
+//    правило `.kbs-footer:hover { opacity: 1 }`. Теперь футер проявляется.
+//  • Кнопка полноэкранного режима получила класс с hover/focus-состоянием
+//    (color / border-color / background из переменных темы) вместо статичной
+//    inline-рамки без обратной связи.
 //
 // Ранее:
+//  • mergeMobileHeader: на мобильном при наличии «заголовок + Actions»
+//    полноценный Header не рендерится — бургер + иконка сервиса встраиваются
+//    в строку заголовка; добавляется paddingTop с safe-area-inset-top.
+//  • allowFullscreen: кнопка полноэкранного режима рядом с заголовком.
 //  • Переменные скроллбаров/color-scheme выставляет useGlobalStyles(theme).
-//  • Футер: line-height зафиксирован как 'normal'.
 import React, { useCallback, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Header, type HeaderProps, type LayoutMode } from './Header';
@@ -58,15 +65,10 @@ export interface PageLayoutProps<TUser extends NavUser = NavUser> {
   showNavigation?: boolean;
   /**
    * Мобильный: объединять шапку с блоком заголовка страницы (бургер + иконка
-   * сервиса рядом с title), не рендеря отдельный Header. Отключите, если
-   * странице нужна полная шапка даже при наличии actions. @default true
+   * сервиса рядом с title), не рендеря отдельный Header. @default true
    */
   mergeMobileHeader?: boolean;
-  /**
-   * Показывать кнопку полноэкранного режима рядом с заголовком.
-   * Полноэкранный режим скрывает браузерную адресную строку и навигацию,
-   * освобождая максимум пространства на мобильном. @default false
-   */
+  /** Кнопка полноэкранного режима рядом с заголовком. @default false */
   allowFullscreen?: boolean;
   /** Заголовок страницы. */
   title?: string;
@@ -88,16 +90,42 @@ export interface PageLayoutProps<TUser extends NavUser = NavUser> {
   children: React.ReactNode;
 }
 
+/**
+ * Стили футера и кнопки fullscreen.
+ * Ссылка и прозрачность футера описаны ЗДЕСЬ, а не inline: иначе inline
+ * shorthand (color / borderBottom / opacity) перебивал бы longhand-правила
+ * состояний :hover / :focus-visible и делал их невидимыми.
+ */
 const FOOTER_CSS = `
-.kbs-footer-link { transition: color .15s ease, border-bottom-color .15s ease; }
+.kbs-footer { opacity: .6; transition: opacity .15s ease; }
+.kbs-footer-link {
+  color: inherit; font-weight: 500; text-decoration: none; cursor: pointer;
+  border-bottom: 1px dotted transparent; touch-action: manipulation;
+  transition: color .15s ease, border-bottom-color .15s ease;
+}
 @media (hover: hover) {
   .kbs-footer:hover { opacity: 1; }
   .kbs-footer-link:hover { color: var(--kbs-footer-accent); border-bottom-color: var(--kbs-footer-accent); }
 }
 .kbs-footer-link:focus-visible, .kbs-footer-link:active {
-  color: var(--kbs-footer-accent); border-bottom-color: var(--kbs-footer-accent); outline: none;
+  color: var(--kbs-footer-accent); border-bottom-color: var(--kbs-footer-accent);
+  outline: none;
 }
-@media (prefers-reduced-motion: reduce) { .kbs-footer, .kbs-footer-link { transition: none !important; } }
+.kbs-page-fs-btn {
+  background: transparent; border: 1px solid var(--kbs-page-border);
+  color: var(--kbs-page-icon);
+  transition: color .15s ease, border-color .15s ease, background .15s ease;
+}
+@media (hover: hover) {
+  .kbs-page-fs-btn:hover {
+    color: var(--kbs-page-accent); border-color: var(--kbs-page-accent);
+    background: var(--kbs-page-hover);
+  }
+}
+.kbs-page-fs-btn:focus-visible { outline: 2px solid var(--kbs-page-accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .kbs-footer, .kbs-footer-link, .kbs-page-fs-btn { transition: none !important; }
+}
 `;
 
 const CreatorFooter = ({ siteName, theme, config }: { siteName: string; theme: Theme; config: FooterConfig }) => {
@@ -107,20 +135,20 @@ const CreatorFooter = ({ siteName, theme, config }: { siteName: string; theme: T
   } = config;
   const mailSubject = subject ?? `Баг/Предложение по модификации. ${siteName}`;
   const sep = <span style={{ margin: '0 6px' }}>·</span>;
+
   return (
     <footer className="kbs-footer" style={{
       flexShrink: 0, paddingTop: 4, borderTop: `1px solid ${theme.borderSubtle}`,
       textAlign: 'center', fontSize: 11, lineHeight: 'normal', letterSpacing: '0.02em',
-      color: theme.textMuted, opacity: 0.6, fontFamily: 'system-ui, -apple-system, sans-serif',
+      color: theme.textMuted, fontFamily: 'system-ui, -apple-system, sans-serif',
       userSelect: 'text', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-      transition: 'opacity .15s ease', '--kbs-footer-accent': theme.accent,
+      '--kbs-footer-accent': theme.accent,
     } as React.CSSProperties}>
       <span style={{ fontWeight: 600, color: theme.text, opacity: 0.9 }}>{brand}</span>
       {sep}<span>{orgName}</span>{sep}
       <a className="kbs-footer-link"
         href={`mailto:${email}?subject=${encodeURIComponent(mailSubject)}`}
-        title={`Написать письмо: ${email}`}
-        style={{ color: 'inherit', fontWeight: 500, textDecoration: 'none', cursor: 'pointer', borderBottom: '1px dotted transparent', touchAction: 'manipulation' }}>
+        title={`Написать письмо: ${email}`}>
         {authorName}
       </a>
       {sep}<span>© {new Date().getFullYear()}</span>
@@ -140,24 +168,25 @@ export function PageLayout<TUser extends NavUser = NavUser>({
   const t = themes[theme];
   useGlobalStyles(t);
   useStyleTag('kbs-page-layout-css', FOOTER_CSS);
+
   const navigate = useNavigate();
   const location = useLocation();
   const { isMobile } = useResponsive();
   const { isFullscreen, toggle: toggleFullscreen } = useFullscreen();
+
   const handleSignIn = useCallback(() => navigate('/login'), [navigate]);
   const handleSignOut = useCallback(async () => { await onSignOut(); navigate('/login'); }, [onSignOut, navigate]);
+
   const effectiveLayout: LayoutMode = isMobile || !showNavigation ? 'horizontal' : layout;
+
   const navTabs = useMemo(
     () => (showNavigation ? filterNavTabs(tabs, user, { guestTabs }) : []),
     [tabs, user, guestTabs, showNavigation]);
   const activeTab = matchActiveTab(location.pathname, navTabs);
-  const showHeaderBlock = Boolean(title) || Boolean(actions);
 
-  // Блок 2.1: на мобильном при наличии блока «заголовок + Actions» отдельная
-  // шапка не рендерится — бургер и иконка сервиса встраиваются в строку заголовка.
+  const showHeaderBlock = Boolean(title) || Boolean(actions);
   const hideMobileHeader = isMobile && mergeMobileHeader && showHeaderBlock;
 
-  // Общие пропсы шапки — используются и обычным, и embedded-рендером.
   const headerCommonProps: HeaderProps = {
     t, layout: effectiveLayout,
     activeTab, onTabChange: navigate,
@@ -178,13 +207,12 @@ export function PageLayout<TUser extends NavUser = NavUser>({
       flexDirection: effectiveLayout === 'vertical' ? 'row' : 'column',
       background: t.bg, color: t.text, colorScheme: colorScheme(t.bg),
     }}>
-      {/* Рендерим полноценный Header только если не скрываем его на мобильном */}
       {!hideMobileHeader && <Header {...headerCommonProps} />}
+
       <div className="kbs-content" style={{
         flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, boxSizing: 'border-box',
         padding: contentPadding,
         paddingBottom: paddingBottom ?? 'calc(env(safe-area-inset-bottom, 0px) + 8px)',
-        // Мобильный: отступ сверху под системную строку состояния, раз шапка скрыта
         paddingTop: hideMobileHeader
           ? `calc(env(safe-area-inset-top, 0px) + ${contentPadding})`
           : '12px',
@@ -195,23 +223,23 @@ export function PageLayout<TUser extends NavUser = NavUser>({
             alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10,
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-              {/* Блок 2.1: бургер + логотип вместо полноценной шапки */}
               {hideMobileHeader && <Header {...headerCommonProps} mobileEmbedded />}
-              {/* Блок 3.3: кнопка полноэкранного режима */}
+
               {allowFullscreen && (
-                <button type="button" onClick={toggleFullscreen}
+                <button type="button" className="kbs-page-fs-btn" onClick={toggleFullscreen}
                   aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
                   title={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
                   style={{
-                    background: 'transparent', border: `1px solid ${t.border}`, borderRadius: 8,
-                    color: t.iconColor, cursor: 'pointer', padding: 6,
+                    borderRadius: 8, cursor: 'pointer', padding: 6,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                     minWidth: 36, minHeight: 36, flexShrink: 0, touchAction: 'manipulation',
-                    transition: 'color 0.15s, border-color 0.15s',
-                  }}>
+                    '--kbs-page-border': t.border, '--kbs-page-icon': t.iconColor,
+                    '--kbs-page-accent': t.accent, '--kbs-page-hover': t.navHoverBg,
+                  } as React.CSSProperties}>
                   {isFullscreen ? <IcoExitFullscreen s={16} /> : <IcoFullscreen s={16} />}
                 </button>
               )}
+
               {title && (
                 <h2 className="kbs-page-title" style={{
                   margin: 0, color: t.text, fontSize: 'clamp(18px, 2.5vw, 24px)',
@@ -219,15 +247,18 @@ export function PageLayout<TUser extends NavUser = NavUser>({
                 }}>{title}</h2>
               )}
             </div>
+
             {actions && <div className="kbs-page-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{actions}</div>}
           </div>
         )}
+
         <div className="kbs-scroll" style={{
           flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
           overflow: scrollMode === 'content' ? 'auto' : 'visible', overscrollBehavior: 'contain',
         }}>
           {children}
         </div>
+
         {footer !== false && <CreatorFooter siteName={siteName} theme={t} config={footer ?? {}} />}
       </div>
     </div>

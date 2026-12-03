@@ -3,11 +3,26 @@
 // строка (свайп, long-press для перехода, bottom-sheet выбора perPage).
 // Режим выбирается автоматически через useResponsive().
 //
-// ИЗМЕНЕНИЯ:
+// ИЗМЕНЕНИЯ (устранение предупреждения React о border / borderColor):
+//  • ВСЕ рамки компонента переведены на длинные свойства:
+//    borderWidth / borderStyle / borderColor. Shorthand `border` больше
+//    не используется нигде в файле.
+//    Причина: базовый стиль кнопки задавал `border`, а варианты дописывали
+//    `borderColor` в ТОТ ЖЕ объект —
+//      { ...btn /* border: 1px solid … */, borderColor: active ? … : … }
+//    При смене темы менялись оба значения, и React предупреждал:
+//    «Updating a style property during rerender (border) when a conflicting
+//    property is set (borderColor) can lead to styling bugs».
+//    Теперь цвет рамки — единственная точка изменения, конфликта нет.
+//  • Вид и поведение сохранены полностью: активная страница — прозрачная
+//    рамка на акцентной заливке, открытый селект perPage — акцентная рамка,
+//    остальные — t.border; мобильные тач-таргеты и свайп не тронуты.
+//
+// Ранее:
 //  • Escape в дропдауне perPage, в bottom-sheet и в поле перехода гасит
 //    событие (stopPropagation) — модалка под пагинацией не закрывается.
 //  • Поле перехода: значение читается через ref, поэтому Escape ОТМЕНЯЕТ
-//    ввод (blur после размонтирования больше не применяет номер), а Enter
+//    ввод (blur после размонтирования не применяет номер), а Enter
 //    применяет его ровно один раз.
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -38,6 +53,14 @@ export interface PaginationProps {
   /** mobile: свайп влево/вправо листает страницы. @default true */
   swipeEnabled?: boolean;
 }
+
+/**
+ * Рамка длинными свойствами: цвет можно переопределять в вариантах,
+ * не смешивая shorthand и longhand в одном style-объекте.
+ */
+const frame = (color: string, width = 1): React.CSSProperties => ({
+  borderWidth: width, borderStyle: 'solid', borderColor: color,
+});
 
 /** Пагинация. На узком экране автоматически превращается в мобильную панель. */
 export function Pagination({
@@ -86,6 +109,7 @@ export function Pagination({
 }
 
 /* ───────────────────────── Общие пропсы вариантов ───────────────────────── */
+
 interface BarProps {
   t: Theme; page: number; perPage: number; total: number; totalPages: number;
   start: number; end: number;
@@ -94,7 +118,11 @@ interface BarProps {
 }
 
 /* ───────────────────────── Desktop ───────────────────────── */
-function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, changePerPage, perPageOptions, showPerPage }: BarProps) {
+
+function DesktopBar({
+  t, page, perPage, total, totalPages, start, end, goTo, changePerPage,
+  perPageOptions, showPerPage,
+}: BarProps) {
   const [dropOpen, setDropOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
@@ -141,18 +169,21 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
     pages.push(totalPages);
   }
 
+  /* База кнопки: рамка длинными свойствами — варианты меняют только цвет. */
   const btn: React.CSSProperties = {
     display: 'flex', alignItems: 'center', justifyContent: 'center',
     minWidth: 34, height: 34, padding: '0 6px', borderRadius: 8,
-    border: `1px solid ${t.border}`, background: t.bgSurface, color: t.textMuted,
+    ...frame(t.border),
+    background: t.bgSurface, color: t.textMuted,
     fontSize: 13, fontFamily: 'system-ui', cursor: 'pointer',
-    transition: 'all 0.2s cubic-bezier(0.4,0,0.2,1)', fontWeight: 500,
+    transition: 'background 0.2s cubic-bezier(0.4,0,0.2,1), color 0.2s cubic-bezier(0.4,0,0.2,1), border-color 0.2s cubic-bezier(0.4,0,0.2,1), box-shadow 0.2s cubic-bezier(0.4,0,0.2,1)',
+    fontWeight: 500,
   };
 
   const dropdown = dropOpen ? createPortal(
     <div ref={dropRef} data-dropdown="true" role="menu" style={{
       position: 'fixed', top: dropPos.top, left: dropPos.left, minWidth: 120,
-      background: t.bgSurface, border: `1px solid ${t.border}`, borderRadius: 10,
+      background: t.bgSurface, ...frame(t.border), borderRadius: 10,
       padding: 4, boxShadow: t.shadowLg, zIndex: 1000,
       transform: dropPos.openUp ? 'translateY(-100%)' : 'none',
       transformOrigin: dropPos.openUp ? 'bottom left' : 'top left',
@@ -162,7 +193,8 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
           onClick={() => { changePerPage(n); setDropOpen(false); btnRef.current?.focus(); }}
           style={{
             display: 'block', width: '100%', padding: '7px 12px', textAlign: 'left',
-            background: perPage === n ? t.navHoverBg : 'transparent', border: 'none', borderRadius: 7,
+            background: perPage === n ? t.navHoverBg : 'transparent',
+            borderWidth: 0, borderStyle: 'none', borderColor: 'transparent', borderRadius: 7,
             fontSize: 13, fontFamily: 'system-ui', color: perPage === n ? t.accent : t.text,
             cursor: 'pointer', fontWeight: perPage === n ? 600 : 400, transition: 'background 0.15s',
           }}>
@@ -183,6 +215,7 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
           Отображены <strong style={{ color: t.text }}>{start}–{end}</strong> из{' '}
           <strong style={{ color: t.text }}>{total.toLocaleString()}</strong> строк
         </span>
+
         {showPerPage && (
           <button ref={btnRef} type="button" onClick={() => setDropOpen((p) => !p)}
             aria-haspopup="menu" aria-expanded={dropOpen}
@@ -203,6 +236,7 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
           style={{ ...btn, opacity: page === 1 ? 0.35 : 1, cursor: page === 1 ? 'not-allowed' : 'pointer' }}>
           <IcoChevronLeft s={14} />
         </button>
+
         {pages.map((p, i) =>
           p === '...' ? (
             <span key={`e${i}`} style={{ color: t.textMuted, fontSize: 13, padding: '0 4px', userSelect: 'none' }}>…</span>
@@ -221,17 +255,20 @@ function DesktopBar({ t, page, perPage, total, totalPages, start, end, goTo, cha
             </button>
           ),
         )}
+
         <button type="button" aria-label="Следующая страница" onClick={() => goTo(page + 1)} disabled={page === totalPages}
           style={{ ...btn, opacity: page === totalPages ? 0.35 : 1, cursor: page === totalPages ? 'not-allowed' : 'pointer' }}>
           <IcoChevronRight s={14} />
         </button>
       </div>
+
       {dropdown}
     </div>
   );
 }
 
 /* ───────────────────────── Mobile ───────────────────────── */
+
 function MobileBar({
   t, page, perPage, total, totalPages, start, end, goTo, changePerPage,
   perPageOptions, showPerPage, sticky, stickyOffset, swipeEnabled,
@@ -254,6 +291,7 @@ function MobileBar({
   const cancelLongPress = useCallback(() => {
     if (longPressRef.current) { clearTimeout(longPressRef.current); longPressRef.current = null; }
   }, []);
+
   useEffect(() => cancelLongPress, [cancelLongPress]);
 
   useEffect(() => {
@@ -302,7 +340,7 @@ function MobileBar({
 
   const navBtn = (disabled: boolean): React.CSSProperties => ({
     flexShrink: 0, width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
-    borderRadius: 10, border: `1px solid ${t.border}`, background: t.bgSurface,
+    borderRadius: 10, ...frame(t.border), background: t.bgSurface,
     color: disabled ? t.placeholder : t.text, cursor: disabled ? 'not-allowed' : 'pointer',
     opacity: disabled ? 0.5 : 1, padding: 0, transition: 'transform 0.12s ease, opacity 0.12s',
   });
@@ -315,7 +353,7 @@ function MobileBar({
       <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} style={{
         ...(sticky ? { position: 'sticky', bottom: `calc(${stickyOffset}px + env(safe-area-inset-bottom, 0px))`, zIndex: 20 } : null),
         display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px',
-        background: t.bgSurface, border: `1px solid ${t.border}`, borderRadius: 12,
+        background: t.bgSurface, ...frame(t.border), borderRadius: 12,
         color: t.text, fontSize: 13, boxShadow: sticky ? t.shadowLg : undefined,
       }}>
         <button type="button" aria-label="Предыдущая страница" disabled={page <= 1}
@@ -344,7 +382,7 @@ function MobileBar({
                 }}
                 style={{
                   width: '100%', height: 32, textAlign: 'center', fontSize: 16, fontWeight: 600,
-                  border: `1px solid ${t.accent}`, borderRadius: 6, background: t.bgSurface,
+                  ...frame(t.accent), borderRadius: 6, background: t.bgSurface,
                   color: t.text, outline: 'none', boxSizing: 'border-box',
                 }} />
             ) : (
@@ -366,7 +404,7 @@ function MobileBar({
                 flexShrink: 0, height: 32, minWidth: 60, padding: '0 10px',
                 display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 2,
                 fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', borderRadius: 8,
-                border: `1px solid ${t.border}`, background: t.bgSurface, color: t.text, cursor: 'pointer',
+                ...frame(t.border), background: t.bgSurface, color: t.text, cursor: 'pointer',
               }}>
               {perPage} / стр.
               <IcoChevronDown s={10} />
@@ -396,7 +434,8 @@ function MobileBar({
                 onClick={() => { setSelectOpen(false); if (n !== perPage) changePerPage(n); perPageBtnRef.current?.focus(); }}
                 style={{
                   display: 'block', width: '100%', minHeight: 48, padding: '12px 16px', textAlign: 'center',
-                  background: perPage === n ? t.navHoverBg : 'transparent', border: 'none', borderRadius: 10,
+                  background: perPage === n ? t.navHoverBg : 'transparent',
+                  borderWidth: 0, borderStyle: 'none', borderColor: 'transparent', borderRadius: 10,
                   fontSize: 16, fontWeight: perPage === n ? 600 : 400,
                   color: perPage === n ? t.accent : t.text, cursor: 'pointer',
                 }}>

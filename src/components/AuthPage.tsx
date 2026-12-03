@@ -1,4 +1,16 @@
+// AuthPage.tsx - UI Kit
 // AuthPage.tsx — страница входа с орбами, темизацией и подписью автора.
+//
+// ИЗМЕНЕНИЯ (shorthand vs longhand, тот же класс конфликта, что и в Pagination):
+//  • Ссылка автора в футере больше не задаёт inline `color`, `borderBottom`
+//    и `transition`. Inline-shorthand перебивал CSS-правило
+//    `.kbs-auth-footer a:hover { color / border-bottom-color }`, поэтому
+//    подсветка при наведении не срабатывала. Цвет, рамка и переход теперь
+//    принадлежат CSS, тема управляет ими через --kbs-auth-accent.
+//    Добавлено видимое focus-visible состояние для клавиатуры.
+//
+// Ранее: орбы, анимация появления карточки, индикатор загрузки,
+// валидация полей, серверная ошибка через authError.
 import {
   useState, useEffect, type CSSProperties, type FormEvent, type ReactNode,
 } from 'react';
@@ -16,17 +28,27 @@ const AUTH_CSS = `
 .kbs-auth-submit { touch-action: manipulation; }
 .kbs-auth-spinner { animation: kbs-auth-spin 0.7s linear infinite; }
 @keyframes kbs-auth-spin { to { transform: rotate(360deg); } }
+
+.kbs-auth-footer a {
+  color: inherit; text-decoration: none; cursor: pointer; pointer-events: auto;
+  border-bottom: 1px dotted transparent; touch-action: manipulation;
+  transition: color 0.15s ease, border-bottom-color 0.15s ease;
+}
 @media (hover: hover) {
   .kbs-auth-logo:not(:disabled):hover { opacity: 0.7; }
   .kbs-auth-submit:not(:disabled):hover { opacity: 0.88; }
   .kbs-auth-footer a:hover { color: var(--kbs-auth-accent); border-bottom-color: var(--kbs-auth-accent); }
 }
-.kbs-auth-logo:not(:disabled):focus-visible, .kbs-auth-submit:focus-visible, .kbs-auth-footer a:focus-visible {
+.kbs-auth-footer a:focus-visible {
+  color: var(--kbs-auth-accent); border-bottom-color: var(--kbs-auth-accent);
+  outline: 2px solid var(--kbs-auth-accent); outline-offset: 2px;
+}
+.kbs-auth-logo:not(:disabled):focus-visible, .kbs-auth-submit:focus-visible {
   outline: 2px solid var(--kbs-auth-accent); outline-offset: 2px;
 }
 .kbs-auth-submit:active:not(:disabled) { transform: translateY(1px); }
 @media (prefers-reduced-motion: reduce) {
-  .kbs-auth-card, .kbs-auth-submit, .kbs-auth-logo { transition: none !important; }
+  .kbs-auth-card, .kbs-auth-submit, .kbs-auth-logo, .kbs-auth-footer a { transition: none !important; }
   .kbs-auth-spinner { animation-duration: 1.6s; }
 }
 `;
@@ -154,11 +176,13 @@ export function AuthPage({
             onChange={(v) => { setEmail(v); clearServer(); }} />
           <CustomInput type="password" label="Пароль" theme={t} value={password} error={passwordError}
             onChange={(v) => { setPassword(v); clearServer(); }} />
+
           {authError && (
             <div role="alert" style={{ color: t.danger, fontSize: 13, textAlign: 'center', marginTop: -4, marginBottom: 4 }}>
               {authError}
             </div>
           )}
+
           <button type="submit" className="kbs-auth-submit" disabled={busy} aria-busy={busy}
             style={{
               padding: isMobile ? '14px 0' : '11px 0', minHeight: 48, borderRadius: 10, border: 'none',
@@ -192,12 +216,9 @@ export function AuthPage({
       }}>
         <span style={{ fontWeight: 600, color: t.text, opacity: 0.9 }}>KBS</span>
         <span style={{ margin: '0 6px' }}>·</span><span>АГР Тех</span><span style={{ margin: '0 6px' }}>·</span>
-        <a href={`mailto:${CREATOR_EMAIL}?subject=${encodeURIComponent(`Баг/Предложение по модификации. ${siteName}`)}`}
-          title={`Написать письмо: ${CREATOR_EMAIL}`}
-          style={{
-            color: 'inherit', textDecoration: 'none', cursor: 'pointer', pointerEvents: 'auto',
-            transition: 'color 0.15s ease', borderBottom: '1px dotted transparent', touchAction: 'manipulation',
-          }}>
+        <a
+          href={`mailto:${CREATOR_EMAIL}?subject=${encodeURIComponent(`Баг/Предложение по модификации. ${siteName}`)}`}
+          title={`Написать письмо: ${CREATOR_EMAIL}`}>
           Савельев Дмитрий
         </a>
         <span style={{ margin: '0 6px' }}>·</span><span>© {new Date().getFullYear()}</span>
