@@ -1,7 +1,17 @@
 // index.ts - UI Kit
 // index.ts — публичный API UI Kit.
 //
-// ИЗМЕНЕНИЯ:
+// ИЗМЕНЕНИЯ (Report Service):
+//  • Экспортирован новый модуль ./excel: EXCEL_BORDER, styleExcelHeader,
+//    styleExcelBody, styleExcelCell, cellText, downloadXlsx, fileTimestamp,
+//    sanitizeFileName + структурные типы ExcelCellLike / ExcelRowLike /
+//    ExcelWorkbookLike / ExcelWorksheetLike / ExcelColumnLike / ExcelCellColumn.
+//    Excel-хелперы переехали из проектного utils.ts; зависимость на exceljs
+//    у библиотеки НЕ появляется (типы структурные, импорт отсутствует).
+//  • Из ./components/iconsExtra дополнительно доступны ReportIcon, PointsIcon,
+//    HourlyIcon, PaintIcon (ре-экспорт `export *` — правки не требует).
+//
+// ИЗМЕНЕНИЯ (ранее):
 //  • Экспортированы helpers цвета (parseColor / withAlpha / mixColors /
 //    colorLuminance / readableTextOn / contrastRatio) — сервисам больше не
 //    нужно писать свой color-mix или парсер hex.
@@ -111,6 +121,17 @@ export type {
 export * from './utils';
 export * from './highlight';
 export { useGlobalStyles, GLOBAL_CSS, GLOBAL_STYLE_ID } from './styles/global';
+
+/* Excel: сборка и стилизация .xlsx (без зависимости от exceljs) */
+export {
+  EXCEL_BORDER, styleExcelHeader, styleExcelBody, styleExcelCell,
+  cellText, downloadXlsx, fileTimestamp, sanitizeFileName,
+} from './excel';
+export type {
+  ExcelBorderStyle, ExcelBorderSide, ExcelBorders,
+  ExcelCellLike, ExcelRowLike, ExcelColumnLike, ExcelWorksheetLike, ExcelWorkbookLike,
+  ExcelCellStyleOptions, ExcelCellColumn,
+} from './excel';
 
 /* Хранилище: единые ключи настроек таблиц (L10) */
 export {
