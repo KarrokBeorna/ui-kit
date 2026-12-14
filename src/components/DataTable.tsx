@@ -1,14 +1,23 @@
-// DataTable.tsx — блок «таблица + пагинация + оверлей загрузки».
-// ИЗМЕНЕНИЕ: проброс пропса stripe (зебра) в Table.
-// ИЗМЕНЕНИЕ: проброс всех прикладных пропсов Table — rowClassName,
-//   controlled-порядок/видимость колонок, onApplySettings, responsive,
-//   лимиты мобильного заголовка, mobileLabelMaxLines, renderMobile.
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+// DataTable.tsx - UI Kit
+// Блок «таблица + пагинация + оверлей загрузки».
+//
+// ИЗМЕНЕНИЯ (Excel-выделение):
+//  • Владеет состоянием выделения (useTableSelection) и знает ПОЛНЫЙ
+//    отсортированный набор — выделенный столбец считается на всех страницах.
+//  • Получает от Table видимые колонки (onDisplayColumnsChange) и считает
+//    SelectionStats: ячейки + непустые значения → в десктопную Pagination.
+//  • Копирование (кнопка в Pagination и Ctrl+C) — TSV по полному набору.
+//  • Проп selectable (по умолчанию true); на мобильном выделение отключено.
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Theme } from '../themes/theme';
 import Table, { useSort, type Column, type SortState, type StripeMode, type MobileCardField } from './Table';
 import LoadingOverlay from './LoadingOverlay';
-import { Pagination, type PaginationProps } from './Pagination';
+import { Pagination, type PaginationProps, type PaginationSelectionInfo } from './Pagination';
 import { useResponsive } from '../context/AppContext';
+import {
+  useTableSelection, computeSelectionStats, selectionToTsv, copyTextToClipboard,
+} from '../tableSelection';
 
 /** Нарезка массива на страницы с автосбросом при смене resetKey и сжатии данных. */
 export function usePagedData<T>(data: T[], perPage: number, resetKey?: unknown) {
@@ -17,90 +26,59 @@ export function usePagedData<T>(data: T[], perPage: number, resetKey?: unknown) 
   const totalPages = Math.max(1, Math.ceil(total / Math.max(1, perPage)));
   const key = resetKey === undefined ? '' : JSON.stringify(resetKey);
   const prevKey = useRef(key);
-  useEffect(() => { if (prevKey.current !== key) { prevKey.current = key; setPage(1); } }, [key]);
+  useEffect(() => {
+    if (prevKey.current !== key) { prevKey.current = key; setPage(1); }
+  }, [key]);
   useEffect(() => { setPage((p) => Math.min(p, totalPages)); }, [totalPages]);
-  const pageData = useMemo(() => data.slice((page - 1) * perPage, page * perPage), [data, page, perPage]);
+  const pageData = useMemo(
+    () => data.slice((page - 1) * perPage, page * perPage), [data, page, perPage]);
   return { page, setPage, pageData, total, totalPages };
 }
 
 export interface DataTableProps<T extends Record<string, any>> {
-  /** Тема оформления. */
   theme: Theme;
-  /** Колонки (можно собрать через ActionsColumn). */
   columns: Column<T>[];
-  /** Данные (уже отфильтрованные). */
   data: T[];
-  /** Ключ строки. @default 'id' */
   rowKey?: string;
-  /** Состояние загрузки. */
   loading?: boolean;
-  /** Строк на странице. */
   perPage: number;
-  /** Колбэк смены размера страницы. */
   onPerPageChange?: (perPage: number) => void;
-  /** Ключ персиста колонок таблицы. */
   persistKey?: string;
-  /** Всегда видимые колонки в конце (обычно ['actions']). */
   pinnedColumns?: string[];
-  /** Прижатые вправо sticky-колонки. */
   stickyRight?: string[];
-  /** Начальная сортировка (uncontrolled). */
   initialSort?: SortState;
-  /** Controlled-сортировка. */
   sortState?: SortState;
-  /** Колбэк сортировки. */
   onSortChange?: (s: SortState) => void;
-  /** Смена значения сбрасывает страницу на 1 (например объект фильтров). */
   resetKey?: unknown;
-  /** Максимальная ширина ячейки, px. @default 300 */
   columnMaxWidth?: number;
-  /** Заголовок мобильной карточки. */
   mobileTitleRender?: (row: T) => React.ReactNode;
-  /** Максимум строк заголовка мобильной карточки. @default 2 */
   mobileTitleMaxLines?: number;
-  /** Максимум символов заголовка мобильной карточки. */
   mobileTitleMaxChars?: number;
-  /** Ширина колонки меток в мобильной карточке. */
   mobileLabelMaxWidth?: number;
-  /** Максимум строк метки/значения в мобильной карточке. @default 3 */
   mobileLabelMaxLines?: number;
-  /** Явные поля мобильной карточки. */
   mobileFields?: MobileCardField<T>[];
-  /** Действия в мобильной карточке. */
   mobileActions?: (row: T) => React.ReactNode;
-  /** Полностью кастомный мобильный рендер (настройка полей карточки не применяется). */
   renderMobile?: (data: T[]) => React.ReactNode;
-  /** Клик по строке. */
   onRowClick?: (row: T) => void;
-  /** Стиль строки. */
   rowStyle?: (row: T) => React.CSSProperties;
-  /** CSS-класс строки. */
   rowClassName?: (row: T) => string;
-  /** Ключ выделенной строки. */
   selectedRowKey?: string | number;
-  /** Автообновление. */
   refetch?: () => void | Promise<void>;
-  /** Интервал автообновления, мс. */
   autoRefreshInterval?: number;
-  /** Пауза автообновления. */
   autoRefreshPaused?: boolean;
-  /** Проброс пропсов в Pagination. */
   pagination?: Partial<PaginationProps>;
-  /** Чередование строк (зебра). Без пропа — настройка пользователя / 'even'. @default true */
   stripe?: boolean | StripeMode;
-  /** Карточки на узком экране. @default true */
   responsive?: boolean;
-  /** Controlled-порядок колонок. */
   columnOrder?: string[];
-  /** Controlled-видимость колонок. */
   visibleColumns?: string[];
   onColumnOrderChange?: (order: string[]) => void;
   onVisibleColumnsChange?: (visible: string[]) => void;
-  /** Применить настройки (колонки + зебра) из модалки шестерёнки. */
   onApplySettings?: (visible: string[], order: string[], stripe?: StripeMode) => void;
+  /** Excel-выделение ячеек/столбцов и счётчик значений в Pagination (Desktop). @default true */
+  selectable?: boolean;
 }
 
-/** Таблица со сортировкой, пагинацией и оверлеем загрузки в едином flex-блоке. */
+/** Таблица со сортировкой, пагинацией, выделением и оверлеем загрузки. */
 export default function DataTable<T extends Record<string, any>>({
   theme: t, columns, data, rowKey = 'id', loading = false, perPage, onPerPageChange,
   persistKey, pinnedColumns, stickyRight, initialSort, sortState: extSort, onSortChange,
@@ -112,6 +90,7 @@ export default function DataTable<T extends Record<string, any>>({
   refetch, autoRefreshInterval, autoRefreshPaused, pagination, stripe,
   responsive, columnOrder, visibleColumns,
   onColumnOrderChange, onVisibleColumnsChange, onApplySettings,
+  selectable = true,
 }: DataTableProps<T>) {
   const { isMobile } = useResponsive();
   const inner = useSort(data, initialSort ?? []);
@@ -119,10 +98,44 @@ export default function DataTable<T extends Record<string, any>>({
   const sorted = extSort ? data : inner.sortedData;
   const { page, setPage, pageData, total } = usePagedData(sorted, perPage, resetKey);
   const changeSort = (s: SortState) => { setPage(1); (onSortChange ?? inner.setSortState)(s); };
-  // Первый запрос: данных нет, идёт загрузка → показываем только оверлей, без таблицы.
+
+  /* ── Excel-выделение: состояние здесь, взаимодействия в Table ── */
+  const selection = useTableSelection();
+  const [displayColumns, setDisplayColumns] = useState<Column<T>[]>([]);
+  const handleDisplayColumns = useCallback((cols: Column<T>[]) => { setDisplayColumns(cols); }, []);
+
+  const selectionStats = useMemo(
+    () => (selectable && !isMobile
+      ? computeSelectionStats(sorted, displayColumns, selection, rowKey)
+      : { cells: 0, values: 0 }),
+    [selectable, isMobile, sorted, displayColumns, selection, rowKey],
+  );
+
+  const handleCopySelection = useCallback(async (): Promise<boolean> => {
+    const tsv = selectionToTsv(sorted, displayColumns, selection, rowKey);
+    if (!tsv) return false;
+    return copyTextToClipboard(tsv);
+  }, [sorted, displayColumns, selection, rowKey]);
+
+  const handleCopySelectionVoid = useCallback(() => { void handleCopySelection(); }, [handleCopySelection]);
+
+  const selectionInfo: PaginationSelectionInfo | undefined =
+    selectable && !isMobile && selectionStats.cells > 0
+      ? {
+        cells: selectionStats.cells,
+        values: selectionStats.values,
+        onCopy: handleCopySelection,
+        onClear: selection.clear,
+      }
+      : undefined;
+
+  // Первый запрос: данных нет, идёт загрузка → только оверлей, без таблицы.
   const isFirstLoad = loading && sorted.length === 0;
+
   return (
-    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 12, boxSizing: 'border-box' }}>
+    <div style={{
+      flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 12, boxSizing: 'border-box',
+    }}>
       <div style={{
         flex: 1, minHeight: 0, position: 'relative', boxSizing: 'border-box',
         overflow: isMobile ? 'auto' : 'hidden', overscrollBehavior: 'contain',
@@ -134,6 +147,11 @@ export default function DataTable<T extends Record<string, any>>({
             persistKey={persistKey} pinnedColumns={pinnedColumns} stickyRight={stickyRight}
             sortState={sortState} onSortChange={changeSort} sortable={false}
             loading={false} stripe={stripe}
+            /* Excel-выделение */
+            selectable={selectable}
+            selection={selectable ? selection : undefined}
+            onDisplayColumnsChange={handleDisplayColumns}
+            onCopySelection={selectable ? handleCopySelectionVoid : undefined}
             /* controlled-настройки колонок (проброс как есть) */
             columnOrder={columnOrder}
             visibleColumns={visibleColumns}
@@ -166,6 +184,7 @@ export default function DataTable<T extends Record<string, any>>({
       <Pagination
         t={t} total={total} page={page} defaultPerPage={perPage}
         onPageChange={(p, pp) => { setPage(p); if (pp !== perPage) onPerPageChange?.(pp); }}
+        selectionInfo={selectionInfo}
         {...pagination}
       />
     </div>

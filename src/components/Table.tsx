@@ -1,29 +1,28 @@
 // Table.tsx - UI Kit
-// Table.tsx — таблица + мобильные карточки + фабрика колонки действий.
+// Таблица + мобильные карточки + фабрика колонки действий.
 //
-// ИЗМЕНЕНИЯ (L4):
-//  • Выделение строки больше не зависит от color-mix(): в Safari < 16.2
-//    строка не подсвечивалась вообще. Цвет считается в JS (mixColors),
-//    липкие ячейки получают тот же фон — под ними ничего не просвечивает.
+// ИЗМЕНЕНИЯ (Excel-выделение, Desktop):
+//  • Буквенная строка A, B, C… над заголовками: клик выделяет ВЕСЬ столбец
+//    на всех страницах набора; протяжка — несколько; Ctrl — добавить/снять;
+//    Shift — диапазон от якоря. Клик по заголовку по-прежнему сортирует.
+//  • Ячейки: клик, протяжка прямоугольником, Shift+клик, Ctrl/Cmd — точечно.
+//    Курсор 'cell', подсветка акцентом, активная ячейка с рамкой 2px.
+//    Колонка действий не выделяется (Column.selectable=false).
+//  • Esc — снять; Ctrl+C — TSV (обработчик DataTable по полному набору);
+//    Ctrl+A над таблицей — все столбцы. e.code работает в любой раскладке.
+//    Ввод в полях и открытые оверлеи не перехватываются.
+//  • onDisplayColumnsChange — DataTable знает видимые столбцы и считает
+//    выделенные значения для Pagination.
+//  • Мобильные карточки не изменились.
 //
-// ИЗМЕНЕНИЯ (L10):
-//  • Префиксы ключей localStorage импортируются из storage.ts — общий
-//    источник с utils.readTableColumns(). Раньше строка 'table-columns:'
-//    дублировалась, и смена префикса молча разрывала чтение настроек.
-//  • Чтение/запись настроек идут через readStoredJson / writeStoredJson.
-//
-// Ранее:
-//  • догрузка карточек переживает автообновление тех же данных;
-//  • устойчивые id полей мобильной карточки (одинаковые заголовки не схлопываются);
-//  • title с полным значением у обрезанных ячеек;
-//  • шестерёнка ниже закреплённой панели фильтров и не уходит за край экрана;
-//  • зебра, настройка полей карточки, действия, ACL колонок и ActionsColumn.
+// Ранее: зебра, персист колонок, sticky, ACL, шестерёнка, настройка карточки.
+
 import React, {
   useState, useMemo, useCallback, useRef, useLayoutEffect, Fragment, useEffect,
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../themes/theme';
-import { mixColors } from '../themes/color';
+import { mixColors, withAlpha } from '../themes/color';
 import {
   tableColumnsKey, tableMobileFieldsKey, readStoredJson, writeStoredJson,
 } from '../storage';
@@ -32,8 +31,9 @@ import Checkbox from './Checkbox';
 import Button from './Button';
 import { IcoChevronUp, IcoChevronDown, SettingsIcon } from './icons';
 import { useResponsive } from '../context/AppContext';
-import { useAutoRefresh, useStyleTag, watchLayout } from '../hooks';
+import { useAutoRefresh, useStyleTag, watchLayout, isOverlayOpen } from '../hooks';
 import { useAcl, useAclResource, registerResource } from '../acl';
+import { cellKey, columnLetter, type TableSelectionApi } from '../tableSelection';
 
 /* ───────────────────────── Сортировка ───────────────────────── */
 
@@ -72,7 +72,7 @@ export function useSort<T extends Record<string, any>>(data: T[], initialSort: S
 
 /* ───────────────────────── Персист колонок + зебры ───────────────────────── */
 
-/** Режим чередования строк: 'even' — полоса на чётных, 'odd' — на нечётных, false — выключено. */
+/** Режим чередования строк: 'even' — чётные, 'odd' — нечётные, false — выключено. */
 export type StripeMode = 'odd' | 'even' | false;
 
 interface StoredColumns { order: string[]; visible: string[]; stripe?: StripeMode }
@@ -101,7 +101,8 @@ function reconcileOrder(stored: string[], allKeys: string[]): string[] {
   return result;
 }
 
-const sameArr = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+const sameArr = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
 
 function usePersistedTableColumns(
   tableKey: string, allColumnKeys: string[], pinnedKeys: string[],
@@ -111,7 +112,8 @@ function usePersistedTableColumns(
   const pinnedSignature = pinnedKeys.join('\u0001');
   const pinned = useMemo(() => pinnedKeys, [pinnedSignature]); // eslint-disable-line react-hooks/exhaustive-deps
   const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
-  const persistableKeys = useMemo(() => allColumnKeys.filter((k) => !pinnedSet.has(k)), [allColumnKeys, pinnedSet]);
+  const persistableKeys = useMemo(
+    () => allColumnKeys.filter((k) => !pinnedSet.has(k)), [allColumnKeys, pinnedSet]);
   const signature = persistableKeys.join('\u0001');
 
   const [order, setOrder] = useState<string[]>(() => {
@@ -146,7 +148,10 @@ function usePersistedTableColumns(
     const added = current.filter((k) => !prevSet.has(k));
     const removed = prevKeysRef.current.some((k) => !currentSet.has(k));
     if (added.length > 0 || removed) {
-      setOrder((prev) => { const next = reconcileOrder(prev, current); return sameArr(prev, next) ? prev : next; });
+      setOrder((prev) => {
+        const next = reconcileOrder(prev, current);
+        return sameArr(prev, next) ? prev : next;
+      });
       setVisible((prev) => {
         const next = prev.filter((k) => currentSet.has(k));
         for (const k of added) if (!next.includes(k)) next.push(k);
@@ -190,14 +195,9 @@ function saveMobileFields(key: string, value: StoredMobileFields) {
   writeStoredJson(key, value);
 }
 
-/**
- * Независимый от десктопа набор полей мобильной карточки.
- * Без persistKey — состояние в памяти (как у десктопной шестерёнки).
- */
 function usePersistedMobileFields(tableKey: string, allKeys: string[], enabled: boolean) {
   const storageKey = tableMobileFieldsKey(tableKey);
   const signature = allKeys.join('\u0001');
-
   const [order, setOrder] = useState<string[]>(() => {
     if (!enabled) return allKeys;
     const s = loadMobileFields(storageKey);
@@ -225,7 +225,10 @@ function usePersistedMobileFields(tableKey: string, allKeys: string[], enabled: 
     const added = current.filter((k) => !prevSet.has(k));
     const removed = prevKeysRef.current.some((k) => !currentSet.has(k));
     if (added.length > 0 || removed) {
-      setOrder((prev) => { const next = reconcileOrder(prev, current); return sameArr(prev, next) ? prev : next; });
+      setOrder((prev) => {
+        const next = reconcileOrder(prev, current);
+        return sameArr(prev, next) ? prev : next;
+      });
       setVisible((prev) => {
         const next = prev.filter((k) => currentSet.has(k));
         for (const k of added) if (!next.includes(k)) next.push(k);
@@ -253,24 +256,18 @@ function usePersistedMobileFields(tableKey: string, allKeys: string[], enabled: 
 export type ActionKind = 'edit' | 'download' | 'photos' | 'log' | 'delete' | 'restore';
 
 export interface ActionsColumnOptions<T> {
-  /** Тема оформления. */
   theme: Theme;
   onEdit?: (row: T) => void;
   onDownload?: (row: T) => void;
-  /** Просмотр фотографий записи (открывает PhotoViewerModal). Ресурс `${acl}.photos`. */
   onPhotos?: (row: T) => void;
   onLog?: (row: T) => void;
   onDelete?: (row: T) => void;
   onRestore?: (row: T) => void;
-  /** Признак удалённой записи. @default row.is_deleted === true */
   isDeleted?: (row: T) => boolean;
-  /** Ключ колонки. @default 'actions' */
   key?: string;
-  /** Заголовок. @default 'Действия' */
   header?: string;
   editIcon?: React.ReactNode;
   downloadIcon?: React.ReactNode;
-  /** Иконка действия «Фотографии». @default '🖼' */
   photosIcon?: React.ReactNode;
   deleteIcon?: React.ReactNode;
   restoreIcon?: React.ReactNode;
@@ -278,14 +275,10 @@ export interface ActionsColumnOptions<T> {
   gap?: number;
   extraActions?: (row: T) => React.ReactNode;
   sortable?: boolean;
-  /** Передавайте из useResponsive(). */
   isMobile?: boolean;
   buttonSize?: 'sm' | 'md';
-  /** Префикс ресурсов: 'users' → users.edit, users.photos, users.delete, … Без пропа права не проверяются. */
   acl?: string;
-  /** Имена действий для редактора ролей: { photos: 'Журнал: фотографии' }. */
   labels?: Partial<Record<ActionKind, string>>;
-  /** Скрыть действие для конкретной строки. На реестр не влияет. */
   allow?: (action: ActionKind, row: T) => boolean;
 }
 
@@ -294,17 +287,16 @@ const ACTION_LABELS: Record<ActionKind, string> = {
   log: 'Журнал', delete: 'Удалить', restore: 'Восстановить',
 };
 
-/** Ячейка действий — компонент, чтобы читать права из контекста и объявлять ресурсы. */
 function ActionsCell<T>({ row, o }: { row: T; o: ActionsColumnOptions<T> }) {
   const { can } = useAcl();
   const {
     theme, onEdit, onDownload, onPhotos, onLog, onDelete, onRestore,
     isDeleted = (r: any) => r?.is_deleted === true,
     header = 'Действия',
-    editIcon = '✎', downloadIcon = '⬇', photosIcon = '🖼', logIcon = '⌸', deleteIcon = '✕', restoreIcon = '⟳',
+    editIcon = '✎', downloadIcon = '⬇', photosIcon = '🖼', logIcon = '⌸',
+    deleteIcon = '✕', restoreIcon = '⟳',
     extraActions, isMobile = false, buttonSize, acl, labels, allow,
   } = o;
-
   const gap = o.gap ?? (isMobile ? 8 : 6);
   const size = buttonSize ?? (isMobile ? 'md' : 'sm');
   const idOf = (kind: ActionKind) => (acl ? `${acl}.${kind}` : undefined);
@@ -322,42 +314,53 @@ function ActionsCell<T>({ row, o }: { row: T; o: ActionsColumnOptions<T> }) {
   const buttons: React.ReactNode[] = [];
   if (isDeleted(row)) {
     if (onRestore && show('restore')) {
-      buttons.push(<Button key="restore" icon={restoreIcon} variant="primary" outline size={size}
-        aria-label="Восстановить" onClick={() => onRestore(row)} theme={theme} />);
+      buttons.push(
+        <Button key="restore" icon={restoreIcon} variant="primary" outline size={size}
+          aria-label="Восстановить" onClick={() => onRestore(row)} theme={theme} />,
+      );
     }
   } else {
     if (onEdit && show('edit')) {
-      buttons.push(<Button key="edit" icon={editIcon} variant="primary" outline size={size}
-        aria-label="Редактировать" onClick={() => onEdit(row)} theme={theme} />);
+      buttons.push(
+        <Button key="edit" icon={editIcon} variant="primary" outline size={size}
+          aria-label="Редактировать" onClick={() => onEdit(row)} theme={theme} />,
+      );
     }
     if (onDownload && show('download')) {
-      buttons.push(<Button key="download" icon={downloadIcon} variant="primary" outline size={size}
-        aria-label="Скачать" onClick={() => onDownload(row)} theme={theme} />);
+      buttons.push(
+        <Button key="download" icon={downloadIcon} variant="primary" outline size={size}
+          aria-label="Скачать" onClick={() => onDownload(row)} theme={theme} />,
+      );
     }
     if (onPhotos && show('photos')) {
-      buttons.push(<Button key="photos" icon={photosIcon} variant="primary" outline size={size}
-        aria-label="Фотографии" onClick={() => onPhotos(row)} theme={theme} />);
+      buttons.push(
+        <Button key="photos" icon={photosIcon} variant="primary" outline size={size}
+          aria-label="Фотографии" onClick={() => onPhotos(row)} theme={theme} />,
+      );
     }
     if (onLog && show('log')) {
-      buttons.push(<Button key="log" icon={logIcon} variant="primary" outline size={size}
-        aria-label="Журнал" onClick={() => onLog(row)} theme={theme} />);
+      buttons.push(
+        <Button key="log" icon={logIcon} variant="primary" outline size={size}
+          aria-label="Журнал" onClick={() => onLog(row)} theme={theme} />,
+      );
     }
     if (onDelete && show('delete')) {
-      buttons.push(<Button key="delete" icon={deleteIcon} variant="danger" outline size={size}
-        aria-label="Удалить" onClick={() => onDelete(row)} theme={theme} />);
+      buttons.push(
+        <Button key="delete" icon={deleteIcon} variant="danger" outline size={size}
+          aria-label="Удалить" onClick={() => onDelete(row)} theme={theme} />,
+      );
     }
   }
-
   const extra = extraActions?.(row);
   if (buttons.length === 0 && !extra) return null;
   return <div style={{ display: 'flex', gap, alignItems: 'center' }}>{buttons}{extra}</div>;
 }
 
-/** Фабрика колонки «Действия» (не хук). */
+/** Фабрика колонки «Действия» (не хук). Колонка не участвует в выделении. */
 export function ActionsColumn<T>(options: ActionsColumnOptions<T>) {
   const { key = 'actions', header = 'Действия', sortable = false } = options;
   return {
-    key, header, sortable,
+    key, header, sortable, selectable: false,
     render: (_: unknown, row: T): React.ReactNode => <ActionsCell row={row} o={options} />,
   };
 }
@@ -369,52 +372,33 @@ export interface MobileCardField<T> {
   label: string;
   render: (row: T) => React.ReactNode;
   hidden?: boolean;
-  /** Идентификатор ресурса. Нет права — поле скрыто. */
   acl?: string;
-  /** Устойчивый идентификатор для настройки/персиста и React-ключей. */
   id?: string;
 }
 
 export interface MobileCardListProps<T> {
-  /** Тема оформления. */
   t: Theme;
-  /** Данные. */
   data: T[];
-  /** Ключ строки. */
   rowKey: keyof T;
-  /** Поля карточки. */
   fields: MobileCardField<T>[];
-  /** Заголовок карточки. */
   titleRender?: (row: T) => React.ReactNode;
-  /** Максимум строк заголовка. @default 2 */
   titleMaxLines?: number;
-  /** Максимум символов заголовка. */
   titleMaxChars?: number;
-  /** Клик по карточке. */
   onRowClick?: (row: T) => void;
-  /** Действия в футере карточки. */
   actions?: (row: T) => React.ReactNode;
-  /** Текст пустого состояния. @default 'Нет данных' */
   emptyText?: string;
   rowStyle?: (row: T) => React.CSSProperties;
   rowClassName?: (row: T) => string;
-  /** Скелетон загрузки. */
   loading?: boolean;
-  /** Порция догрузки. @default 20 */
   pageSize?: number;
-  /** Зазор между карточками. @default 10 */
   gap?: number;
-  /** Максимальная ширина колонки меток, px. @default 160 */
   labelMaxWidth?: number;
-  /** Максимум строк метки и значения. @default 3 */
   labelMaxLines?: number;
-  /** Интервал автообновления, мс. */
   autoRefreshInterval?: number;
   autoRefreshPaused?: boolean;
   refetch?: () => void | Promise<void>;
 }
 
-/** Сколько новых строк сверху допускаем без сброса догрузки. */
 const HEAD_SHIFT_TOLERANCE = 5;
 
 /** Мобильный список карточек с lazy-догрузкой и скелетоном. */
@@ -433,7 +417,6 @@ export function MobileCardList<T extends Record<string, any>>({
     paused: autoRefreshPaused || !refetch || autoRefreshInterval === undefined,
   });
 
-  /* ── Догрузка переживает автообновление тех же данных ── */
   const rowKeys = useMemo(() => data.map((r) => String(r[rowKey])), [data, rowKey]);
   const prevRowKeysRef = useRef<string[]>([]);
   const visibleCountRef = useRef(visibleCount);
@@ -442,7 +425,6 @@ export function MobileCardList<T extends Record<string, any>>({
   useEffect(() => {
     const prev = prevRowKeysRef.current;
     prevRowKeysRef.current = rowKeys;
-
     let offset = 0;
     let sameList = prev.length > 0 && rowKeys.length > 0;
     if (sameList) {
@@ -474,10 +456,15 @@ export function MobileCardList<T extends Record<string, any>>({
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap }}>
         {[0, 1, 2].map((i) => (
-          <div key={i} style={{ background: t.bgSurface, border: `1px solid ${t.border}`, borderRadius: 12, padding: 14 }}>
+          <div key={i} style={{
+            background: t.bgSurface, border: `1px solid ${t.border}`, borderRadius: 12, padding: 14,
+          }}>
             <div style={{ height: 16, width: '60%', background: t.border, borderRadius: 4, marginBottom: 10 }} />
             {[1, 2, 3].map((k) => (
-              <div key={k} style={{ height: 12, background: t.borderSubtle, borderRadius: 4, marginBottom: 6, width: `${70 + k * 10}%` }} />
+              <div key={k} style={{
+                height: 12, background: t.borderSubtle, borderRadius: 4,
+                marginBottom: 6, width: `${70 + k * 10}%`,
+              }} />
             ))}
           </div>
         ))}
@@ -503,7 +490,9 @@ export function MobileCardList<T extends Record<string, any>>({
   const renderTitle = (row: T): React.ReactNode => {
     if (!titleRender) return null;
     const raw = titleRender(row);
-    if (titleMaxChars && typeof raw === 'string' && raw.length > titleMaxChars) return raw.slice(0, titleMaxChars - 1) + '…';
+    if (titleMaxChars && typeof raw === 'string' && raw.length > titleMaxChars) {
+      return raw.slice(0, titleMaxChars - 1) + '…';
+    }
     return raw;
   };
 
@@ -536,8 +525,8 @@ export function MobileCardList<T extends Record<string, any>>({
             {titleRender && (
               <div style={{
                 fontWeight: 600, fontSize: 15, marginBottom: 10, color: t.text,
-                display: '-webkit-box', WebkitLineClamp: titleMaxLines, WebkitBoxOrient: 'vertical',
-                overflow: 'hidden', wordBreak: 'break-word',
+                display: '-webkit-box', WebkitLineClamp: titleMaxLines,
+                WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word',
               }}>
                 {renderTitle(row)}
               </div>
@@ -551,11 +540,8 @@ export function MobileCardList<T extends Record<string, any>>({
                 const content = f.render(row);
                 return (
                   <Fragment key={f.id ?? `${f.label}-${fi}`}>
-                    <dt style={{ color: t.textMuted, ...clampedTextStyle }}>
-                      {f.label}
-                    </dt>
-                    <dd
-                      title={typeof content === 'string' ? content : undefined}
+                    <dt style={{ color: t.textMuted, ...clampedTextStyle }}>{f.label}</dt>
+                    <dd title={typeof content === 'string' ? content : undefined}
                       style={{ margin: 0, color: t.text, ...clampedTextStyle }}>
                       {content}
                     </dd>
@@ -564,20 +550,23 @@ export function MobileCardList<T extends Record<string, any>>({
               })}
             </dl>
             {actions && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 12, flexWrap: 'wrap' }}>
+              <div style={{
+                display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 12, flexWrap: 'wrap',
+              }}>
                 {actions(row)}
               </div>
             )}
           </div>
         );
       })}
-
       {hasMore && <div ref={sentinelRef} style={{ height: 1 }} />}
       {hasMore && (
-        <button type="button" onClick={() => setVisibleCount((c) => Math.min(c + pageSize, data.length))}
+        <button type="button"
+          onClick={() => setVisibleCount((c) => Math.min(c + pageSize, data.length))}
           style={{
             minHeight: 44, padding: '10px 18px', background: 'transparent',
-            border: `1px dashed ${t.border}`, borderRadius: 10, color: t.textMuted, fontSize: 13, cursor: 'pointer',
+            border: `1px dashed ${t.border}`, borderRadius: 10,
+            color: t.textMuted, fontSize: 13, cursor: 'pointer',
           }}>
           Показать ещё ({data.length - visibleCount})
         </button>
@@ -598,75 +587,56 @@ export interface Column<T extends Record<string, any> = any> {
   render?: (value: any, row: T) => React.ReactNode;
   /** Идентификатор ресурса. Нет права — колонка скрыта. */
   acl?: string;
+  /** Участвует в Excel-выделении. @default true (ActionsColumn ставит false). */
+  selectable?: boolean;
 }
 
 export interface TableProps<T extends Record<string, any>> {
-  /** Тема оформления. */
   theme: Theme;
-  /** Колонки. */
   columns: Column<T>[];
-  /** Данные. */
   data: T[];
-  /** Ключ строки. @default 'id' */
   rowKey?: string;
-  /** Controlled-сортировка. */
   sortState?: SortState;
-  /** Колбэк сортировки (Ctrl/Cmd — мульти). */
   onSortChange?: (newSortState: SortState) => void;
-  /** Начальная сортировка (uncontrolled). */
   initialSort?: SortState;
-  /** Липкая шапка + скролл контейнера. */
   fixedHeader?: boolean;
-  /** Высота контейнера при fixedHeader. @default '400px' */
   height?: string | number;
-  /** Максимальная ширина ячейки, px. @default 300 */
   columnMaxWidth?: number;
-  /** Ключи колонок, прижатых вправо (sticky). */
   stickyRight?: string[];
-  /** Клик по строке. */
   onRowClick?: (row: T) => void;
-  /** Ключ выделенной строки. */
   selectedRowKey?: string | number;
   rowClassName?: (row: T) => string;
   rowStyle?: (row: T) => React.CSSProperties;
-  /** Controlled-порядок колонок. */
   columnOrder?: string[];
-  /** Controlled-видимость колонок. */
   visibleColumns?: string[];
   onColumnOrderChange?: (order: string[]) => void;
   onVisibleColumnsChange?: (visible: string[]) => void;
-  /** Применить настройки (колонки + зебра). */
   onApplySettings?: (visible: string[], order: string[], stripe?: StripeMode) => void;
-  /** Включить локальную сортировку. */
   sortable?: boolean;
-  /** Ключ персиста колонок в localStorage. */
   persistKey?: string;
-  /** Всегда видимые колонки в конце. */
   pinnedColumns?: string[];
-  /** Интервал автообновления, мс. */
   autoRefreshInterval?: number;
   autoRefreshPaused?: boolean;
   refetch?: () => void | Promise<void>;
-  /** Карточки на узком экране. @default true */
   responsive?: boolean;
   mobileFields?: MobileCardField<T>[];
   mobileTitleRender?: (row: T) => React.ReactNode;
   mobileTitleMaxLines?: number;
   mobileTitleMaxChars?: number;
   mobileLabelMaxWidth?: number;
-  /** Максимум строк метки и значения в карточке. @default 3 */
   mobileLabelMaxLines?: number;
   mobileActions?: (row: T) => React.ReactNode;
-  /** Полностью кастомный мобильный рендер. */
   renderMobile?: (data: T[]) => React.ReactNode;
-  /** Состояние загрузки. */
   loading?: boolean;
-  /**
-   * Чередование фона строк (зебра).
-   * true / 'even' — чётные, 'odd' — нечётные, false — выключено.
-   * @default true
-   */
   stripe?: boolean | StripeMode;
+  /** Excel-выделение ячеек и столбцов (только Desktop). @default true */
+  selectable?: boolean;
+  /** API выделения из DataTable (useTableSelection). Без него выделения нет. */
+  selection?: TableSelectionApi;
+  /** Видимые колонки в порядке отображения — DataTable считает значения. */
+  onDisplayColumnsChange?: (columns: Column<T>[]) => void;
+  /** Ctrl+C: копирование выделения по полному набору (обработчик DataTable). */
+  onCopySelection?: () => void;
 }
 
 const TABLE_CSS = `
@@ -678,23 +648,25 @@ const TABLE_CSS = `
 .kbs-col-move:focus-visible { outline: 2px solid var(--kbs-gear-accent); outline-offset: 1px; }
 .kbs-mobile-fields-btn { transition: background .15s, border-color .15s; }
 .kbs-mobile-fields-btn:focus-visible { outline: 2px solid var(--kbs-gear-accent); outline-offset: 2px; }
-@media (prefers-reduced-motion: reduce) { .kbs-table-gear, .kbs-col-move, .kbs-mobile-fields-btn { transition: none !important; } }
+.kbs-col-letter { cursor: pointer; user-select: none; -webkit-user-select: none; transition: background .12s, color .12s; }
+@media (hover: hover) { .kbs-col-letter:not([data-selected]):hover { background: var(--kbs-gear-hover) !important; color: var(--kbs-gear-text) !important; } }
+@media (prefers-reduced-motion: reduce) { .kbs-table-gear, .kbs-col-move, .kbs-mobile-fields-btn, .kbs-col-letter { transition: none !important; } }
 `;
 
 /** zIndex шестерёнки: выше контента таблицы и пагинации (20), ниже фильтров (50). */
 const GEAR_Z = 30;
+/** Высота буквенной строки выделения (A, B, C…). */
+const LETTER_ROW_H = 22;
 
 const normalizeStripe = (s: boolean | StripeMode | undefined): StripeMode | undefined =>
   s === undefined ? undefined : s === false ? false : s === true ? 'even' : s;
 
-/** Поле мобильной карточки с устойчивым id для персиста. */
 interface MobileFieldEntry<T> {
   id: string;
   label: string;
   field: MobileCardField<T>;
 }
 
-/** Slug метки + счётчик повторов: одинаковые заголовки получают разные id. */
 function uniqueFieldId(label: string, used: Set<string>): string {
   const base = label.trim().toLowerCase().replace(/\s+/g, '-') || 'field';
   let id = base;
@@ -704,9 +676,20 @@ function uniqueFieldId(label: string, used: Set<string>): string {
   return id;
 }
 
+/** Якорь Shift-выделения. */
+interface SelAnchor { mode: 'cell' | 'column'; row: number; col: number }
+/** Состояние протяжки. Снимок — чтобы Ctrl-протяжка не оставляла «шлейф». */
+interface SelDrag {
+  mode: 'cell' | 'column';
+  additive: boolean;
+  anchorRow: number;
+  anchorCol: number;
+  snapshot: { columns: string[]; cells: string[] };
+}
+
 /**
  * Таблица с сортировкой, настройкой колонок (шестерёнка), зеброй,
- * sticky-колонками, персистом и автоматическим мобильным режимом.
+ * sticky-колонками, персистом, Excel-выделением и мобильным режимом.
  */
 export default function Table<T extends Record<string, any>>({
   theme: t, columns, data, rowKey = 'id',
@@ -720,13 +703,15 @@ export default function Table<T extends Record<string, any>>({
   responsive = true, mobileFields, mobileTitleRender, mobileTitleMaxLines, mobileTitleMaxChars,
   mobileLabelMaxWidth, mobileLabelMaxLines = 9, mobileActions, renderMobile, loading = false,
   stripe,
+  selectable = true, selection, onDisplayColumnsChange, onCopySelection,
 }: TableProps<T>) {
   useStyleTag('kbs-table-css', TABLE_CSS);
   const { isMobile } = useResponsive();
   const { can } = useAcl();
 
   /* Сортировка */
-  const { sortedData, sortState: internalSortState, setSortState: setInternalSortState } = useSort(data, initialSort);
+  const { sortedData, sortState: internalSortState, setSortState: setInternalSortState } =
+    useSort(data, initialSort);
   const sortState = externalSortState !== undefined ? externalSortState : internalSortState;
   const updateSortState = useCallback((newState: SortState) => {
     if (onSortChange) onSortChange(newState);
@@ -741,7 +726,6 @@ export default function Table<T extends Record<string, any>>({
   const defaultStripe: StripeMode = propStripe ?? 'even';
   const persisted = usePersistedTableColumns(
     persistKey ?? '__unused__', allColumnKeys, effectivePinned, !!persistKey, defaultStripe);
-
   const [internalStripe, setInternalStripe] = useState<StripeMode>(defaultStripe);
   const effectiveStripe: StripeMode =
     propStripe !== undefined ? propStripe : persistKey ? persisted.stripe : internalStripe;
@@ -769,13 +753,14 @@ export default function Table<T extends Record<string, any>>({
 
   /* Порядок / видимость */
   const [internalOrder, setInternalOrder] = useState<string[]>(() => columns.map((c) => c.key));
-  const [internalVisible, setInternalVisible] = useState<Set<string>>(() => new Set(columns.map((c) => c.key)));
-
-  const order = externalColumnOrder !== undefined ? externalColumnOrder : persistKey ? persisted.columnOrder : internalOrder;
+  const [internalVisible, setInternalVisible] = useState<Set<string>>(
+    () => new Set(columns.map((c) => c.key)));
+  const order = externalColumnOrder !== undefined ? externalColumnOrder
+    : persistKey ? persisted.columnOrder : internalOrder;
   const visibleKeys = useMemo(() =>
     externalVisibleColumns !== undefined ? new Set(externalVisibleColumns)
-    : persistKey ? new Set(persisted.visibleColumns)
-    : internalVisible,
+      : persistKey ? new Set(persisted.visibleColumns)
+        : internalVisible,
     [externalVisibleColumns, persistKey, persisted.visibleColumns, internalVisible]);
 
   const columnByKey = useMemo(() => {
@@ -783,14 +768,12 @@ export default function Table<T extends Record<string, any>>({
     for (const col of columns) map.set(col.key, col);
     return map;
   }, [columns]);
-
   const stickyRightSet = useMemo(() => new Set(stickyRight), [stickyRight]);
 
   const updateOrder = useCallback((newOrder: string[]) => {
     if (onColumnOrderChange) onColumnOrderChange(newOrder);
     else setInternalOrder(newOrder);
   }, [onColumnOrderChange]);
-
   const updateVisible = useCallback((newVisible: Set<string>) => {
     if (onVisibleColumnsChange) onVisibleColumnsChange(Array.from(newVisible));
     else setInternalVisible(newVisible);
@@ -818,7 +801,8 @@ export default function Table<T extends Record<string, any>>({
       setInternalStripe(settingsStripe);
     }
     setSettingsOpen(false);
-  }, [onApplySettings, persistKey, persisted, settingsVisible, settingsOrder, settingsStripe, updateOrder, updateVisible]);
+  }, [onApplySettings, persistKey, persisted, settingsVisible, settingsOrder, settingsStripe,
+    updateOrder, updateVisible]);
 
   const toggleVisible = useCallback((key: string) => {
     setSettingsVisible((prev) => {
@@ -862,24 +846,32 @@ export default function Table<T extends Record<string, any>>({
             checked={settingsStripe !== false}
             onChange={(v) => setSettingsStripe(v ? 'even' : false)} />
         </div>
-
         {settingsOrder.map((key, index) => {
           const col = columnByKey.get(key);
           if (!col || !can(col.acl)) return null;
           const isSticky = stickyRightSet.has(key);
           const canUp = !isSticky && index > 0 && !stickyRightSet.has(settingsOrder[index - 1]);
-          const canDown = !isSticky && index < settingsOrder.length - 1 && !stickyRightSet.has(settingsOrder[index + 1]);
+          const canDown = !isSticky && index < settingsOrder.length - 1
+            && !stickyRightSet.has(settingsOrder[index + 1]);
           return (
-            <div key={key} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 25.6 }}>
+            <div key={key} style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              gap: 8, minHeight: 25.6,
+            }}>
               <Checkbox theme={t} size="sm" truncate checked={settingsVisible.has(key)}
-                onChange={() => toggleVisible(key)} label={String(col.header)} style={{ flex: 1, minWidth: 0 }} />
+                onChange={() => toggleVisible(key)} label={String(col.header)}
+                style={{ flex: 1, minWidth: 0 }} />
               <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                <button type="button" className="kbs-col-move" aria-label={`Переместить «${String(col.header)}» вверх`}
-                  disabled={!canUp} onClick={() => moveColumn(key, -1)} style={getMoveButtonStyle(canUp)}>
+                <button type="button" className="kbs-col-move"
+                  aria-label={`Переместить «${String(col.header)}» вверх`}
+                  disabled={!canUp} onClick={() => moveColumn(key, -1)}
+                  style={getMoveButtonStyle(canUp)}>
                   <IcoChevronUp s={14} />
                 </button>
-                <button type="button" className="kbs-col-move" aria-label={`Переместить «${String(col.header)}» вниз`}
-                  disabled={!canDown} onClick={() => moveColumn(key, 1)} style={getMoveButtonStyle(canDown)}>
+                <button type="button" className="kbs-col-move"
+                  aria-label={`Переместить «${String(col.header)}» вниз`}
+                  disabled={!canDown} onClick={() => moveColumn(key, 1)}
+                  style={getMoveButtonStyle(canDown)}>
                   <IcoChevronDown s={14} />
                 </button>
               </div>
@@ -920,10 +912,8 @@ export default function Table<T extends Record<string, any>>({
   }, [columns, mobileFields, can]);
 
   const mobileBaseById = useMemo(
-    () => new Map(mobileBaseFields.map((f) => [f.id, f])),
-    [mobileBaseFields]);
+    () => new Map(mobileBaseFields.map((f) => [f.id, f])), [mobileBaseFields]);
   const mobileFieldKeys = useMemo(() => mobileBaseFields.map((f) => f.id), [mobileBaseFields]);
-
   const { order: mobileOrder, visible: mobileVisible, apply: applyMobilePersist } =
     usePersistedMobileFields(persistKey ?? '__unused__', mobileFieldKeys, !!persistKey);
 
@@ -982,7 +972,9 @@ export default function Table<T extends Record<string, any>>({
   const mobileSettingsField = useMemo(() => ({
     row: 0, col: 0,
     content: (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, height: '100%' }}>
+      <div style={{
+        display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minHeight: 0, height: '100%',
+      }}>
         <div style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.5, flexShrink: 0 }}>
           Отметьте поля, которые видны в карточке. Оставьте 5–10 для компактного
           просмотра — остальные данные останутся в таблице на десктопе.
@@ -1009,18 +1001,23 @@ export default function Table<T extends Record<string, any>>({
             return (
               <div key={id} style={{
                 display: 'flex', alignItems: 'center', gap: 8, minHeight: 44,
-                borderBottom: index === mobileSettingsOrder.length - 1 ? 'none' : `1px solid ${t.borderSubtle}`,
+                borderBottom: index === mobileSettingsOrder.length - 1
+                  ? 'none' : `1px solid ${t.borderSubtle}`,
               }}>
                 <Checkbox theme={t} size="sm" truncate label={entry.label}
                   checked={mobileSettingsVisible.has(id)}
                   onChange={() => toggleMobileField(id)} style={{ flex: 1, minWidth: 0 }} />
                 <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                  <button type="button" className="kbs-col-move" aria-label={`Переместить «${entry.label}» вверх`}
-                    disabled={!canUp} onClick={() => moveMobileField(id, -1)} style={getMobileMoveButtonStyle(canUp)}>
+                  <button type="button" className="kbs-col-move"
+                    aria-label={`Переместить «${entry.label}» вверх`}
+                    disabled={!canUp} onClick={() => moveMobileField(id, -1)}
+                    style={getMobileMoveButtonStyle(canUp)}>
                     <IcoChevronUp s={14} />
                   </button>
-                  <button type="button" className="kbs-col-move" aria-label={`Переместить «${entry.label}» вниз`}
-                    disabled={!canDown} onClick={() => moveMobileField(id, 1)} style={getMobileMoveButtonStyle(canDown)}>
+                  <button type="button" className="kbs-col-move"
+                    aria-label={`Переместить «${entry.label}» вниз`}
+                    disabled={!canDown} onClick={() => moveMobileField(id, 1)}
+                    style={getMobileMoveButtonStyle(canDown)}>
                     <IcoChevronDown s={14} />
                   </button>
                 </div>
@@ -1038,7 +1035,7 @@ export default function Table<T extends Record<string, any>>({
   }), [mobileSettingsOrder, mobileSettingsVisible, mobileBaseById, t,
     setAllMobileFields, toggleMobileField, moveMobileField, getMobileMoveButtonStyle]);
 
-  /* Клик по заголовку */
+  /* Клик по заголовку — сортировка (выделением не меняется). */
   const handleHeaderClick = (key: string, e: React.MouseEvent) => {
     const ctrl = e.ctrlKey || e.metaKey;
     let newState: SortState = [];
@@ -1078,21 +1075,176 @@ export default function Table<T extends Record<string, any>>({
     };
   }, [stickyRightSet, firstStickyKey, t.bgSurface, t.border]);
 
+  /* ── Excel-выделение (только Desktop) ── */
+  const selectionEnabled = selectable && !willRenderMobile && !!selection;
+  const selectableColumns = useMemo(
+    () => displayColumns.filter((c) => c.selectable !== false), [displayColumns]);
+  const selectableColIndex = useMemo(() => {
+    const m = new Map<string, number>();
+    selectableColumns.forEach((c, i) => m.set(c.key, i));
+    return m;
+  }, [selectableColumns]);
+
+  const hoverRef = useRef(false);
+  const anchorRef = useRef<SelAnchor | null>(null);
+  const dragRef = useRef<SelDrag | null>(null);
+  const selectionRef = useRef(selection); selectionRef.current = selection;
+  const selectableColsRef = useRef(selectableColumns); selectableColsRef.current = selectableColumns;
+  const copyRef = useRef(onCopySelection); copyRef.current = onCopySelection;
+
+  /* DataTable считает выделенные значения по видимым столбцам полного набора. */
+  useEffect(() => {
+    onDisplayColumnsChange?.(displayColumns);
+  }, [displayColumns, onDisplayColumnsChange]);
+
+  /* Завершение протяжки в любой точке окна. */
+  useEffect(() => {
+    if (!selectionEnabled) return;
+    const stop = () => { dragRef.current = null; };
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    return () => {
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+  }, [selectionEnabled]);
+
+  /* Esc / Ctrl+C / Ctrl+A. e.code — работает в любой раскладке. */
+  useEffect(() => {
+    if (!selectionEnabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      const sel = selectionRef.current;
+      if (!sel) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
+        || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      if (isOverlayOpen()) return;
+      if (e.key === 'Escape') {
+        if (sel.hasSelection) { sel.clear(); anchorRef.current = null; }
+        return;
+      }
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      if (e.code === 'KeyC') {
+        if (!sel.hasSelection) return;
+        const textSel = window.getSelection?.();
+        if (textSel && !textSel.isCollapsed && String(textSel).length > 0) return;
+        e.preventDefault();
+        copyRef.current?.();
+      } else if (e.code === 'KeyA') {
+        if (!hoverRef.current) return;
+        e.preventDefault();
+        sel.set({ columns: selectableColsRef.current.map((c) => c.key), cells: [], focus: null });
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [selectionEnabled]);
+
+  const buildRectCells = (aRow: number, aCol: number, bRow: number, bCol: number): string[] => {
+    const r1 = Math.max(0, Math.min(aRow, bRow));
+    const r2 = Math.min(dataToRender.length - 1, Math.max(aRow, bRow));
+    const c1 = Math.max(0, Math.min(aCol, bCol));
+    const c2 = Math.min(selectableColumns.length - 1, Math.max(aCol, bCol));
+    const out: string[] = [];
+    for (let r = r1; r <= r2; r++) {
+      const row = dataToRender[r];
+      if (!row) continue;
+      for (let c = c1; c <= c2; c++) {
+        out.push(cellKey(row[rowKey] as string | number, selectableColumns[c].key));
+      }
+    }
+    return out;
+  };
+
+  const buildRectCols = (a: number, b: number): string[] => {
+    const c1 = Math.max(0, Math.min(a, b));
+    const c2 = Math.min(selectableColumns.length - 1, Math.max(a, b));
+    return selectableColumns.slice(c1, c2 + 1).map((c) => c.key);
+  };
+
+  const onCellPointerDown = (
+    e: React.PointerEvent<HTMLTableCellElement>, rowIndex: number, colKey: string,
+  ) => {
+    if (!selectionEnabled || e.pointerType !== 'mouse' || e.button !== 0) return;
+    const colIndex = selectableColIndex.get(colKey);
+    if (colIndex === undefined) return;
+    const row = dataToRender[rowIndex];
+    if (!row) return;
+    e.preventDefault();
+    const additive = e.ctrlKey || e.metaKey;
+    const rowId = row[rowKey] as string | number;
+    const focus = cellKey(rowId, colKey);
+    const snapshot = { columns: [...selection!.columns], cells: [...selection!.cells] };
+
+    if (e.shiftKey && anchorRef.current?.mode === 'cell') {
+      const a = anchorRef.current;
+      const cells = buildRectCells(a.row, a.col, rowIndex, colIndex);
+      selection!.set(additive
+        ? { columns: snapshot.columns, cells: [...snapshot.cells, ...cells], focus }
+        : { columns: [], cells, focus });
+      return;
+    }
+    anchorRef.current = { mode: 'cell', row: rowIndex, col: colIndex };
+    dragRef.current = { mode: 'cell', additive, anchorRow: rowIndex, anchorCol: colIndex, snapshot };
+    if (additive) selection!.toggleCell(rowId, colKey);
+    else selection!.set({ columns: [], cells: [focus], focus });
+  };
+
+  const onCellPointerEnter = (rowIndex: number, colKey: string) => {
+    const d = dragRef.current;
+    if (!selectionEnabled || !d || d.mode !== 'cell') return;
+    const colIndex = selectableColIndex.get(colKey);
+    if (colIndex === undefined) return;
+    const cells = buildRectCells(d.anchorRow, d.anchorCol, rowIndex, colIndex);
+    const row = dataToRender[rowIndex];
+    const focus = row ? cellKey(row[rowKey] as string | number, colKey) : null;
+    selection!.set(d.additive
+      ? { columns: d.snapshot.columns, cells: [...d.snapshot.cells, ...cells], focus }
+      : { columns: [], cells, focus });
+  };
+
+  const onLetterPointerDown = (e: React.PointerEvent<HTMLTableCellElement>, colIndex: number) => {
+    if (!selectionEnabled || e.pointerType !== 'mouse' || e.button !== 0) return;
+    e.preventDefault();
+    const additive = e.ctrlKey || e.metaKey;
+    const snapshot = { columns: [...selection!.columns], cells: [...selection!.cells] };
+    if (e.shiftKey && anchorRef.current?.mode === 'column') {
+      const cols = buildRectCols(anchorRef.current.col, colIndex);
+      selection!.set(additive
+        ? { columns: [...snapshot.columns, ...cols], cells: snapshot.cells, focus: null }
+        : { columns: cols, cells: [], focus: null });
+      return;
+    }
+    anchorRef.current = { mode: 'column', row: 0, col: colIndex };
+    dragRef.current = { mode: 'column', additive, anchorRow: 0, anchorCol: colIndex, snapshot };
+    const key = selectableColumns[colIndex].key;
+    if (additive) selection!.toggleColumn(key);
+    else selection!.set({ columns: [key], cells: [], focus: null });
+  };
+
+  const onLetterPointerEnter = (colIndex: number) => {
+    const d = dragRef.current;
+    if (!selectionEnabled || !d || d.mode !== 'column') return;
+    const cols = buildRectCols(d.anchorCol, colIndex);
+    selection!.set(d.additive
+      ? { columns: [...d.snapshot.columns, ...cols], cells: d.snapshot.cells, focus: null }
+      : { columns: cols, cells: [], focus: null });
+  };
+
   const cellBaseStyle: React.CSSProperties = {
     padding: '10px 14px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
     maxWidth: columnMaxWidth, borderRight: `1px solid ${t.borderSubtle}`,
     color: t.text, textAlign: 'left',
   };
-
   const headerCellStyle: React.CSSProperties = {
     ...cellBaseStyle, fontWeight: 600, cursor: 'default', transition: 'background 0.15s',
-    position: 'sticky', top: 0, zIndex: 3, background: t.bgSurface,
+    position: 'sticky', top: selectionEnabled ? LETTER_ROW_H : 0, zIndex: 3, background: t.bgSurface,
   };
 
   /* Шестерёнка в портале: следует за таблицей при любом сдвиге layout */
   const wrapRef = useRef<HTMLDivElement>(null);
   const [gearPos, setGearPos] = useState<{ top: number; left: number } | null>(null);
-
   useLayoutEffect(() => {
     if (willRenderMobile || typeof window === 'undefined') { setGearPos(null); return; }
     const el = wrapRef.current;
@@ -1102,7 +1254,9 @@ export default function Table<T extends Record<string, any>>({
       if (r.width === 0 || r.bottom < 8 || r.top > window.innerHeight - 8) { setGearPos(null); return; }
       const top = Math.max(4, r.top - 12);
       const left = Math.max(4, r.left - 12);
-      setGearPos((prev) => prev && Math.abs(prev.top - top) < 0.5 && Math.abs(prev.left - left) < 0.5 ? prev : { top, left });
+      setGearPos((prev) =>
+        prev && Math.abs(prev.top - top) < 0.5 && Math.abs(prev.left - left) < 0.5
+          ? prev : { top, left });
     };
     update();
     return watchLayout(el, update);
@@ -1111,19 +1265,16 @@ export default function Table<T extends Record<string, any>>({
   /* ===== Мобильный режим ===== */
   if (willRenderMobile) {
     if (renderMobile) return <>{renderMobile(dataToRender)}</>;
-
     const actionsColumn = columns.find((c) => c.key === 'actions');
     const autoActions = actionsColumn?.render
       ? (row: T) => actionsColumn.render!((row as any)[actionsColumn.key], row)
       : undefined;
-
     const mobileVisibleSet = new Set(mobileVisible);
     const fields: MobileCardField<T>[] = mobileOrder
       .filter((id) => mobileVisibleSet.has(id))
       .map((id) => mobileBaseById.get(id))
       .filter((e): e is MobileFieldEntry<T> => e !== undefined)
       .map((e) => e.field);
-
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         {mobileBaseFields.length > 0 && (
@@ -1161,14 +1312,14 @@ export default function Table<T extends Record<string, any>>({
             </button>
           </div>
         )}
-
         <MobileCardList t={t} data={dataToRender} rowKey={rowKey as keyof T} fields={fields}
-          titleRender={mobileTitleRender} titleMaxLines={mobileTitleMaxLines} titleMaxChars={mobileTitleMaxChars}
+          titleRender={mobileTitleRender} titleMaxLines={mobileTitleMaxLines}
+          titleMaxChars={mobileTitleMaxChars}
           labelMaxWidth={mobileLabelMaxWidth} labelMaxLines={mobileLabelMaxLines}
           onRowClick={onRowClick} actions={mobileActions ?? autoActions}
           rowStyle={rowStyle} rowClassName={rowClassName} loading={loading}
-          autoRefreshInterval={autoRefreshInterval} autoRefreshPaused={autoRefreshPaused} refetch={refetch} />
-
+          autoRefreshInterval={autoRefreshInterval} autoRefreshPaused={autoRefreshPaused}
+          refetch={refetch} />
         <Modal theme={t} isOpen={mobileSettingsOpen} onClose={() => setMobileSettingsOpen(false)}
           onOk={applyMobileSettings} title="Поля карточки" columns={1} rows={1}
           okText="Применить" cancelText="Отмена" width={520}
@@ -1181,37 +1332,95 @@ export default function Table<T extends Record<string, any>>({
   /* ===== Desktop ===== */
   return (
     <>
-      <div ref={wrapRef} style={{ position: 'relative', width: '100%', height: fixedHeader ? height : 'auto' }}>
+      <div ref={wrapRef}
+        style={{ position: 'relative', width: '100%', height: fixedHeader ? height : 'auto' }}
+        onPointerEnter={(e) => { if (e.pointerType === 'mouse') hoverRef.current = true; }}
+        onPointerLeave={(e) => { if (e.pointerType === 'mouse') hoverRef.current = false; }}
+      >
         <div style={{
-          width: '100%', overflow: fixedHeader ? 'auto' : 'visible', height: fixedHeader ? height : 'auto',
+          width: '100%', overflow: fixedHeader ? 'auto' : 'visible',
+          height: fixedHeader ? height : 'auto',
           border: `1px solid ${t.border}`, borderRadius: 10, background: t.bgSurface,
         }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14, tableLayout: 'auto' }}>
+          <table style={{
+            width: '100%', borderCollapse: 'collapse', fontSize: 14, tableLayout: 'auto',
+            userSelect: selectionEnabled ? 'none' : undefined,
+            WebkitUserSelect: selectionEnabled ? 'none' : undefined,
+          }}>
             <thead style={{
               position: fixedHeader ? 'sticky' : 'static', top: 0, zIndex: 5,
               background: t.bgSurface, boxShadow: `0 2px 0 ${t.border}`,
             }}>
+              {selectionEnabled && (
+                <tr>
+                  {displayColumns.map((col) => {
+                    const idx = selectableColIndex.get(col.key);
+                    const sel = idx !== undefined && selection!.isColumnSelected(col.key);
+                    const isSticky = stickyRightSet.has(col.key);
+                    return (
+                      <th key={`letter-${col.key}`} scope="col" aria-hidden="true"
+                        className={idx !== undefined ? 'kbs-col-letter' : undefined}
+                        data-selected={sel || undefined}
+                        title={idx !== undefined
+                          ? `Столбец ${columnLetter(idx)}: клик — выделить весь столбец, протяжка — несколько, Ctrl — добавить`
+                          : undefined}
+                        onPointerDown={idx !== undefined ? (e) => onLetterPointerDown(e, idx) : undefined}
+                        onPointerEnter={idx !== undefined ? () => onLetterPointerEnter(idx) : undefined}
+                        style={{
+                          position: fixedHeader ? 'sticky' : 'static', top: 0,
+                          zIndex: isSticky ? 6 : 4,
+                          height: LETTER_ROW_H, padding: '0 6px',
+                          fontSize: 10, fontWeight: 700, letterSpacing: '0.04em',
+                          textAlign: 'center', lineHeight: `${LETTER_ROW_H}px`,
+                          color: sel ? t.accentText : t.placeholder,
+                          background: sel ? t.accent : t.bgSurface,
+                          borderRight: `1px solid ${t.borderSubtle}`,
+                          borderBottom: `1px solid ${t.borderSubtle}`,
+                          maxWidth: columnMaxWidth, overflow: 'hidden',
+                          ...(isSticky ? {
+                            right: 0,
+                            boxShadow: col.key === firstStickyKey ? `inset 2px 0 ${t.border}` : 'none',
+                          } : null),
+                          '--kbs-gear-hover': t.navHoverBg, '--kbs-gear-text': t.text,
+                        } as React.CSSProperties}>
+                        {idx !== undefined ? columnLetter(idx) : ''}
+                      </th>
+                    );
+                  })}
+                </tr>
+              )}
               <tr>
                 {displayColumns.map((col) => {
                   const sortIndex = sortState.findIndex((s) => s.key === col.key);
                   const isSorted = sortIndex !== -1;
                   const direction = isSorted ? sortState[sortIndex].direction : undefined;
                   const isSortable = col.sortable !== undefined ? col.sortable : true;
+                  const colSelected = selectionEnabled && col.selectable !== false
+                    && selection!.isColumnSelected(col.key);
+                  const headerBase = colSelected
+                    ? mixColors(t.accent, t.bgSurface, 0.12) : t.bgSurface;
                   return (
                     <th key={col.key} scope="col"
                       aria-sort={isSorted ? (direction === 'asc' ? 'ascending' : 'descending') : undefined}
                       style={{
                         ...headerCellStyle, ...getStickyStyle(col.key, true), ...col.headerStyle,
+                        background: headerBase,
                         cursor: isSortable ? 'pointer' : 'default',
                       }}
                       onClick={(e) => isSortable && handleHeaderClick(col.key, e)}
                       onMouseEnter={(e) => { if (isSortable) e.currentTarget.style.background = t.navHoverBg; }}
-                      onMouseLeave={(e) => { if (isSortable) e.currentTarget.style.background = t.bgSurface; }}
+                      onMouseLeave={(e) => { if (isSortable) e.currentTarget.style.background = headerBase; }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <span>{col.header}</span>
-                        {isSortable && isSorted && <span style={{ fontSize: 12, color: t.accent }}>{direction === 'asc' ? ' ↑' : ' ↓'}</span>}
-                        {isSortable && !isSorted && <span style={{ fontSize: 10, color: t.placeholder }}>⇅</span>}
+                        {isSortable && isSorted && (
+                          <span style={{ fontSize: 12, color: t.accent }}>
+                            {direction === 'asc' ? ' ↑' : ' ↓'}
+                          </span>
+                        )}
+                        {isSortable && !isSorted && (
+                          <span style={{ fontSize: 10, color: t.placeholder }}>⇅</span>
+                        )}
                       </div>
                     </th>
                   );
@@ -1230,21 +1439,24 @@ export default function Table<T extends Record<string, any>>({
                 dataToRender.map((row, index) => {
                   const isSelected = selectedRowKey !== undefined && row[rowKey] === selectedRowKey;
                   const baseBg = stripeRowBg(index);
-                  // L4: смешивание в JS вместо color-mix — выделение видно и в Safari < 16.2.
                   const rowBg = isSelected ? mixColors(t.accent, baseBg, 0.14) : baseBg;
+                  const rowClickable = !!onRowClick && !selectionEnabled;
+                  const rid = row[rowKey] as string | number;
                   return (
                     <tr key={row[rowKey]}
                       className={rowClassName ? rowClassName(row) : ''}
-                      onClick={() => onRowClick && onRowClick(row)}
+                      onClick={() => rowClickable && onRowClick!(row)}
                       style={{
-                        cursor: onRowClick ? 'pointer' : 'default',
+                        cursor: rowClickable ? 'pointer' : 'default',
                         background: rowBg,
                         borderLeft: isSelected ? `3px solid ${t.accent}` : 'none',
                         transition: 'background 0.15s',
                         ...(rowStyle ? rowStyle(row) : null),
                       }}
-                      onMouseEnter={(e) => { if (onRowClick && !isSelected) e.currentTarget.style.background = t.navHoverBg; }}
-                      onMouseLeave={(e) => { if (onRowClick) e.currentTarget.style.background = rowBg; }}
+                      onMouseEnter={(e) => {
+                        if (rowClickable && !isSelected) e.currentTarget.style.background = t.navHoverBg;
+                      }}
+                      onMouseLeave={(e) => { if (rowClickable) e.currentTarget.style.background = rowBg; }}
                     >
                       {displayColumns.map((col) => {
                         const raw = (row as any)[col.key];
@@ -1252,9 +1464,26 @@ export default function Table<T extends Record<string, any>>({
                         const title = typeof content === 'string' || typeof content === 'number'
                           ? String(content)
                           : typeof raw === 'string' || typeof raw === 'number' ? String(raw) : undefined;
+                        const cellSelectable = selectionEnabled && col.selectable !== false;
+                        const sel = cellSelectable && selection!.isCellSelected(rid, col.key);
+                        const isFocus = sel && selection!.focus === cellKey(rid, col.key);
+                        const bg = sel ? mixColors(t.accent, rowBg, 0.18) : rowBg;
                         return (
                           <td key={col.key} title={title}
-                            style={{ ...cellBaseStyle, ...getStickyStyle(col.key, false, rowBg), ...col.style }}>
+                            onPointerDown={cellSelectable
+                              ? (e) => onCellPointerDown(e, index, col.key) : undefined}
+                            onPointerEnter={cellSelectable
+                              ? () => onCellPointerEnter(index, col.key) : undefined}
+                            style={{
+                              ...cellBaseStyle, ...getStickyStyle(col.key, false, bg), ...col.style,
+                              ...(cellSelectable ? {
+                                cursor: 'cell',
+                                background: bg,
+                                boxShadow: isFocus
+                                  ? `inset 0 0 0 2px ${t.accent}`
+                                  : sel ? `inset 0 0 0 1px ${withAlpha(t.accent, 0.5)}` : undefined,
+                              } : null),
+                            }}>
                             {content}
                           </td>
                         );
@@ -1267,7 +1496,6 @@ export default function Table<T extends Record<string, any>>({
           </table>
         </div>
       </div>
-
       {!settingsOpen && gearPos && typeof document !== 'undefined' && createPortal(
         <button type="button" className="kbs-table-gear" onClick={openSettings}
           aria-label="Настройка таблицы" title="Настройка таблицы"
@@ -1283,7 +1511,6 @@ export default function Table<T extends Record<string, any>>({
         </button>,
         document.body,
       )}
-
       <Modal theme={t} isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} onOk={applySettings}
         title="Настройка таблицы" columns={1} rows={1} okText="Применить" cancelText="Отмена"
         canSubmit fields={[settingsField]} />

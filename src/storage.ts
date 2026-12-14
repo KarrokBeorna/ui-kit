@@ -1,24 +1,22 @@
 // storage.ts - UI Kit
 // storage.ts — единые ключи и безопасный доступ к localStorage.
 //
-// НОВЫЙ ФАЙЛ (L10).
-// Раньше префикс 'table-columns:' был зашит строкой в ДВУХ местах:
-// Table.tsx (запись настроек) и utils.readTableColumns (чтение для экспорта).
-// Смена префикса в одном месте молча разрывала связь — экспорт видел дефолт.
-// Теперь ключи и префиксы живут здесь, оба потребителя импортируют их.
-//
-// Заодно общий безопасный JSON-доступ: приватный режим Safari, отключённый
-// storage и битый JSON не бросают исключение наружу.
+// ИЗМЕНЕНИЕ: добавлены FILTERS_PREFIX и filtersKey() — ключи персистентных
+// фильтров страниц (filters.ts / usePersistentFilters).
 
 /** Префикс настроек колонок десктопной таблицы (порядок/видимость/зебра). */
 export const TABLE_COLUMNS_PREFIX = 'table-columns:';
 /** Префикс настроек полей мобильной карточки (независим от десктопа). */
 export const TABLE_MOBILE_FIELDS_PREFIX = 'table-mobile-fields:';
+/** Префикс персистентных фильтров страниц. */
+export const FILTERS_PREFIX = 'filters:';
 
 /** Ключ localStorage для настроек колонок таблицы. */
 export const tableColumnsKey = (persistKey: string): string => `${TABLE_COLUMNS_PREFIX}${persistKey}`;
 /** Ключ localStorage для настроек полей мобильной карточки. */
 export const tableMobileFieldsKey = (persistKey: string): string => `${TABLE_MOBILE_FIELDS_PREFIX}${persistKey}`;
+/** Ключ localStorage для фильтров страницы. */
+export const filtersKey = (name: string): string => `${FILTERS_PREFIX}${name}`;
 
 /** Доступен ли localStorage (SSR / приватный режим / заблокированный storage). */
 export function hasBrowserStorage(): boolean {

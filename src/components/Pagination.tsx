@@ -3,33 +3,42 @@
 // строка (свайп, long-press для перехода, bottom-sheet выбора perPage).
 // Режим выбирается автоматически через useResponsive().
 //
-// ИЗМЕНЕНИЯ (устранение предупреждения React о border / borderColor):
-//  • ВСЕ рамки компонента переведены на длинные свойства:
-//    borderWidth / borderStyle / borderColor. Shorthand `border` больше
-//    не используется нигде в файле.
-//    Причина: базовый стиль кнопки задавал `border`, а варианты дописывали
-//    `borderColor` в ТОТ ЖЕ объект —
-//      { ...btn /* border: 1px solid … */, borderColor: active ? … : … }
-//    При смене темы менялись оба значения, и React предупреждал:
-//    «Updating a style property during rerender (border) when a conflicting
-//    property is set (borderColor) can lead to styling bugs».
-//    Теперь цвет рамки — единственная точка изменения, конфликта нет.
-//  • Вид и поведение сохранены полностью: активная страница — прозрачная
-//    рамка на акцентной заливке, открытый селект perPage — акцентная рамка,
-//    остальные — t.border; мобильные тач-таргеты и свайп не тронуты.
+// ИЗМЕНЕНИЯ (Excel-выделение):
+//  • Новый проп selectionInfo (только Desktop): чип «Выделено значений: N» —
+//    число НЕПУСТЫХ выделенных ячеек по всему отфильтрованному набору
+//    (все страницы), как «Количество» в статус-баре Excel. Если выделенных
+//    ячеек больше, чем значений, рядом показывается и число ячеек.
+//  • Кнопка «Копировать» — TSV в буфер (успех подсвечивается «✓ Скопировано»),
+//    кнопка ✕ — снять выделение. Подсказка: Ctrl+C / Esc.
+//  • Мобильная панель не изменилась — выделение только в Desktop.
 //
 // Ранее:
+//  • ВСЕ рамки — длинными свойствами (borderWidth / borderStyle / borderColor),
+//    shorthand `border` не используется: конфликта стилей при смене темы нет.
 //  • Escape в дропдауне perPage, в bottom-sheet и в поле перехода гасит
 //    событие (stopPropagation) — модалка под пагинацией не закрывается.
-//  • Поле перехода: значение читается через ref, поэтому Escape ОТМЕНЯЕТ
-//    ввод (blur после размонтирования не применяет номер), а Enter
-//    применяет его ровно один раз.
+//  • Поле перехода: значение читается через ref, Escape ОТМЕНЯЕТ ввод,
+//    Enter применяет его ровно один раз.
+
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../themes/theme';
+import { mixColors } from '../themes/color';
 import { IcoChevronLeft, IcoChevronRight, IcoChevronDown } from './icons';
 import { useResponsive } from '../context/AppContext';
 import { useBodyScrollLock } from '../hooks';
+
+/** Сводка Excel-выделения для десктопной панели. */
+export interface PaginationSelectionInfo {
+  /** Выделено ячеек (по всем страницам набора). */
+  cells: number;
+  /** Из них непустых значений — главное число чипа. */
+  values: number;
+  /** Копировать выделение как TSV. true → буфер записан. */
+  onCopy: () => Promise<boolean>;
+  /** Снять выделение. */
+  onClear: () => void;
+}
 
 export interface PaginationProps {
   /** Тема оформления. */
@@ -52,6 +61,8 @@ export interface PaginationProps {
   stickyOffset?: number;
   /** mobile: свайп влево/вправо листает страницы. @default true */
   swipeEnabled?: boolean;
+  /** Excel-выделение: счётчик значений + копировать/снять (только Desktop). */
+  selectionInfo?: PaginationSelectionInfo;
 }
 
 /**
@@ -67,6 +78,7 @@ export function Pagination({
   t, total, defaultPerPage = 10, page: externalPage, onPageChange,
   perPageOptions = [10, 20, 50, 100, 500, 1000],
   showPerPage = true, sticky = true, stickyOffset = 8, swipeEnabled = true,
+  selectionInfo,
 }: PaginationProps) {
   const { isMobile } = useResponsive();
   const [internalPage, setInternalPage] = useState(1);
@@ -104,7 +116,8 @@ export function Pagination({
   ) : (
     <DesktopBar t={t} page={page} perPage={perPage} total={total} totalPages={totalPages}
       start={start} end={end} goTo={goTo} changePerPage={changePerPage}
-      perPageOptions={perPageOptions} showPerPage={showPerPage} />
+      perPageOptions={perPageOptions} showPerPage={showPerPage}
+      selectionInfo={selectionInfo} />
   );
 }
 
@@ -121,12 +134,28 @@ interface BarProps {
 
 function DesktopBar({
   t, page, perPage, total, totalPages, start, end, goTo, changePerPage,
-  perPageOptions, showPerPage,
-}: BarProps) {
+  perPageOptions, showPerPage, selectionInfo,
+}: BarProps & { selectionInfo?: PaginationSelectionInfo }) {
   const [dropOpen, setDropOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const [dropPos, setDropPos] = useState({ top: 0, left: 0, openUp: true });
+
+  /* Индикация успешного копирования выделения. */
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+  }, []);
+
+  const handleCopy = useCallback(async () => {
+    if (!selectionInfo) return;
+    const ok = await selectionInfo.onCopy();
+    if (!ok) return;
+    setCopied(true);
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1600);
+  }, [selectionInfo]);
 
   useEffect(() => {
     if (!dropOpen) return;
@@ -180,6 +209,15 @@ function DesktopBar({
     fontWeight: 500,
   };
 
+  /* Компактная кнопка внутри чипа выделения. */
+  const selBtn: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4,
+    height: 26, padding: '0 8px', borderRadius: 6,
+    borderWidth: 0, borderStyle: 'none', borderColor: 'transparent',
+    background: 'transparent', fontSize: 12, fontFamily: 'system-ui', fontWeight: 600,
+    cursor: 'pointer', transition: 'background 0.15s, color 0.15s', whiteSpace: 'nowrap',
+  };
+
   const dropdown = dropOpen ? createPortal(
     <div ref={dropRef} data-dropdown="true" role="menu" style={{
       position: 'fixed', top: dropPos.top, left: dropPos.left, minWidth: 120,
@@ -210,12 +248,11 @@ function DesktopBar({
       display: 'flex', alignItems: 'center', justifyContent: 'space-between',
       padding: '12px 20px', borderTop: `1px solid ${t.border}`, flexWrap: 'wrap', gap: 12,
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
         <span style={{ fontSize: 13, color: t.textMuted, fontFamily: 'system-ui', whiteSpace: 'nowrap' }}>
           Отображены <strong style={{ color: t.text }}>{start}–{end}</strong> из{' '}
           <strong style={{ color: t.text }}>{total.toLocaleString()}</strong> строк
         </span>
-
         {showPerPage && (
           <button ref={btnRef} type="button" onClick={() => setDropOpen((p) => !p)}
             aria-haspopup="menu" aria-expanded={dropOpen}
@@ -229,14 +266,65 @@ function DesktopBar({
             <IcoChevronDown s={11} open={dropOpen} />
           </button>
         )}
+        {selectionInfo && (
+          <div
+            title={`Выделено ячеек: ${selectionInfo.cells.toLocaleString()}, непустых значений: ${selectionInfo.values.toLocaleString()}. Ctrl+C — копировать, Esc — снять выделение`}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 4, height: 34,
+              padding: '0 4px 0 12px', borderRadius: 8,
+              ...frame(t.accent),
+              background: mixColors(t.accent, t.bgSurface, 0.10),
+            }}>
+            <span style={{
+              fontSize: 12, color: t.textMuted, fontFamily: 'system-ui', whiteSpace: 'nowrap',
+            }}>
+              Выделено значений:{' '}
+              <strong style={{ color: t.accent, fontVariantNumeric: 'tabular-nums' }}>
+                {selectionInfo.values.toLocaleString()}
+              </strong>
+              {selectionInfo.cells !== selectionInfo.values && (
+                <span style={{ color: t.textMuted }}>
+                  {' '}· ячеек{' '}
+                  <strong style={{ color: t.text, fontVariantNumeric: 'tabular-nums' }}>
+                    {selectionInfo.cells.toLocaleString()}
+                  </strong>
+                </span>
+              )}
+            </span>
+            <button type="button" onClick={() => { void handleCopy(); }}
+              aria-label="Копировать выделение (Ctrl+C)"
+              style={{ ...selBtn, color: copied ? t.success : t.accent }}
+              onPointerEnter={(e) => {
+                if (e.pointerType === 'mouse') e.currentTarget.style.background = t.navHoverBg;
+              }}
+              onPointerLeave={(e) => {
+                if (e.pointerType === 'mouse') e.currentTarget.style.background = 'transparent';
+              }}>
+              {copied ? '✓ Скопировано' : '⧉ Копировать'}
+            </button>
+            <button type="button" onClick={selectionInfo.onClear}
+              aria-label="Снять выделение (Esc)" title="Снять выделение (Esc)"
+              style={{ ...selBtn, color: t.textMuted, minWidth: 26, padding: '0 6px' }}
+              onPointerEnter={(e) => {
+                if (e.pointerType !== 'mouse') return;
+                e.currentTarget.style.background = t.navHoverBg;
+                e.currentTarget.style.color = t.text;
+              }}
+              onPointerLeave={(e) => {
+                if (e.pointerType !== 'mouse') return;
+                e.currentTarget.style.background = 'transparent';
+                e.currentTarget.style.color = t.textMuted;
+              }}>
+              ✕
+            </button>
+          </div>
+        )}
       </div>
-
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <button type="button" aria-label="Предыдущая страница" onClick={() => goTo(page - 1)} disabled={page === 1}
           style={{ ...btn, opacity: page === 1 ? 0.35 : 1, cursor: page === 1 ? 'not-allowed' : 'pointer' }}>
           <IcoChevronLeft s={14} />
         </button>
-
         {pages.map((p, i) =>
           p === '...' ? (
             <span key={`e${i}`} style={{ color: t.textMuted, fontSize: 13, padding: '0 4px', userSelect: 'none' }}>…</span>
@@ -255,13 +343,11 @@ function DesktopBar({
             </button>
           ),
         )}
-
         <button type="button" aria-label="Следующая страница" onClick={() => goTo(page + 1)} disabled={page === totalPages}
           style={{ ...btn, opacity: page === totalPages ? 0.35 : 1, cursor: page === totalPages ? 'not-allowed' : 'pointer' }}>
           <IcoChevronRight s={14} />
         </button>
       </div>
-
       {dropdown}
     </div>
   );
@@ -280,7 +366,6 @@ function MobileBar({
   const longPressRef = useRef<number | null>(null);
   const touchRef = useRef<{ x: number; y: number } | null>(null);
   const perPageBtnRef = useRef<HTMLButtonElement>(null);
-
   useBodyScrollLock(selectOpen);
 
   const setGoto = useCallback((v: string | null) => {
@@ -291,7 +376,6 @@ function MobileBar({
   const cancelLongPress = useCallback(() => {
     if (longPressRef.current) { clearTimeout(longPressRef.current); longPressRef.current = null; }
   }, []);
-
   useEffect(() => cancelLongPress, [cancelLongPress]);
 
   useEffect(() => {
@@ -344,14 +428,21 @@ function MobileBar({
     color: disabled ? t.placeholder : t.text, cursor: disabled ? 'not-allowed' : 'pointer',
     opacity: disabled ? 0.5 : 1, padding: 0, transition: 'transform 0.12s ease, opacity 0.12s',
   });
-
-  const press = (e: React.PointerEvent<HTMLButtonElement>) => { if (!e.currentTarget.disabled) e.currentTarget.style.transform = 'scale(0.95)'; };
-  const unpress = (e: React.PointerEvent<HTMLButtonElement>) => { e.currentTarget.style.transform = 'scale(1)'; };
+  const press = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!e.currentTarget.disabled) e.currentTarget.style.transform = 'scale(0.95)';
+  };
+  const unpress = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.currentTarget.style.transform = 'scale(1)';
+  };
 
   return (
     <>
       <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} style={{
-        ...(sticky ? { position: 'sticky', bottom: `calc(${stickyOffset}px + env(safe-area-inset-bottom, 0px))`, zIndex: 20 } : null),
+        ...(sticky ? {
+          position: 'sticky',
+          bottom: `calc(${stickyOffset}px + env(safe-area-inset-bottom, 0px))`,
+          zIndex: 20,
+        } : null),
         display: 'flex', alignItems: 'center', gap: 6, padding: '6px 8px',
         background: t.bgSurface, ...frame(t.border), borderRadius: 12,
         color: t.text, fontSize: 13, boxShadow: sticky ? t.shadowLg : undefined,
@@ -361,7 +452,6 @@ function MobileBar({
           style={navBtn(page <= 1)}>
           <IcoChevronLeft s={16} />
         </button>
-
         <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
           <div style={{ flex: 1, minWidth: 0, userSelect: 'none' }}
             onTouchStart={startLongPress} onTouchEnd={cancelLongPress} onTouchMove={cancelLongPress}>
@@ -390,13 +480,15 @@ function MobileBar({
                 <div style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.2, whiteSpace: 'nowrap' }}>
                   {page} <span style={{ color: t.textMuted, fontWeight: 400 }}>/ {totalPages}</span>
                 </div>
-                <div style={{ fontSize: 10, color: t.textMuted, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                <div style={{
+                  fontSize: 10, color: t.textMuted, lineHeight: 1.2, whiteSpace: 'nowrap',
+                  overflow: 'hidden', textOverflow: 'ellipsis',
+                }}>
                   {start}–{end} из {total.toLocaleString()}
                 </div>
               </>
             )}
           </div>
-
           {showPerPage && (
             <button ref={perPageBtnRef} type="button" onClick={() => setSelectOpen(true)}
               aria-label={`Записей на странице: ${perPage}. Нажмите, чтобы изменить`}
@@ -411,27 +503,31 @@ function MobileBar({
             </button>
           )}
         </div>
-
         <button type="button" aria-label="Следующая страница" disabled={page >= totalPages}
           onClick={() => goTo(page + 1)} onPointerDown={press} onPointerUp={unpress} onPointerCancel={unpress}
           style={navBtn(page >= totalPages)}>
           <IcoChevronRight s={16} />
         </button>
       </div>
-
       {selectOpen && (
         <div onClick={() => setSelectOpen(false)} role="presentation" style={{
           position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.4)', zIndex: 999,
           display: 'flex', alignItems: 'flex-end', justifyContent: 'center',
         }}>
-          <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Записей на странице"
+          <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true"
+            aria-label="Записей на странице"
             style={{
-              background: t.bgSurface, borderRadius: '16px 16px 0 0', padding: 8, width: '100%', maxWidth: 480,
+              background: t.bgSurface, borderRadius: '16px 16px 0 0', padding: 8,
+              width: '100%', maxWidth: 480,
               paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))',
             }}>
             {perPageOptions.map((n) => (
               <button key={n} type="button"
-                onClick={() => { setSelectOpen(false); if (n !== perPage) changePerPage(n); perPageBtnRef.current?.focus(); }}
+                onClick={() => {
+                  setSelectOpen(false);
+                  if (n !== perPage) changePerPage(n);
+                  perPageBtnRef.current?.focus();
+                }}
                 style={{
                   display: 'block', width: '100%', minHeight: 48, padding: '12px 16px', textAlign: 'center',
                   background: perPage === n ? t.navHoverBg : 'transparent',

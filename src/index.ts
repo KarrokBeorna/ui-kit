@@ -1,26 +1,17 @@
 // index.ts - UI Kit
 // index.ts — публичный API UI Kit.
 //
-// ИЗМЕНЕНИЯ (Report Service):
-//  • Экспортирован новый модуль ./excel: EXCEL_BORDER, styleExcelHeader,
-//    styleExcelBody, styleExcelCell, cellText, downloadXlsx, fileTimestamp,
-//    sanitizeFileName + структурные типы ExcelCellLike / ExcelRowLike /
-//    ExcelWorkbookLike / ExcelWorksheetLike / ExcelColumnLike / ExcelCellColumn.
-//    Excel-хелперы переехали из проектного utils.ts; зависимость на exceljs
-//    у библиотеки НЕ появляется (типы структурные, импорт отсутствует).
-//  • Из ./components/iconsExtra дополнительно доступны ReportIcon, PointsIcon,
-//    HourlyIcon, PaintIcon (ре-экспорт `export *` — правки не требует).
+// ИЗМЕНЕНИЯ (Excel-выделение + персистентные фильтры):
+//  • Экспортирован ./tableSelection: useTableSelection, computeSelectionStats,
+//    selectionToTsv, copyTextToClipboard, cellKey, columnLetter + типы
+//    TableSelectionApi / TableSelectionState / SelectionStats.
+//  • Экспортирован ./filters: usePersistentFilters — фильтры страниц в
+//    localStorage (переживают смену страницы и обновление браузера).
+//  • Из ./storage дополнительно FILTERS_PREFIX / filtersKey.
+//  • Из ./components/Pagination — тип PaginationSelectionInfo.
 //
-// ИЗМЕНЕНИЯ (ранее):
-//  • Экспортированы helpers цвета (parseColor / withAlpha / mixColors /
-//    colorLuminance / readableTextOn / contrastRatio) — сервисам больше не
-//    нужно писать свой color-mix или парсер hex.
-//  • Экспортированы ключи и helpers хранилища (L10): tableColumnsKey,
-//    tableMobileFieldsKey, readStoredJson, writeStoredJson.
-//  • Экспортирован тип MutationRunResult (L3): { ok, data, error, canceled, superseded }.
-//  • Темы «Лес» (forest) и «Пляж» (beach) входят в ThemeName и объект themes —
-//    ThemeSwitcher и usePersistentState подхватывают их автоматически.
-// Базовые стили инжектятся в рантайме провайдерами (styles/global.ts).
+// Ранее: excel-хелперы, темы forest/beach, helpers цвета, ключи хранилища,
+// MutationRunResult. Базовые стили инжектятся провайдерами (styles/global.ts).
 
 /* Поля */
 export { default as CustomInput } from './components/CustomInput';
@@ -44,11 +35,14 @@ export type { BadgeProps } from './components/Badge';
 
 /* Данные */
 export { default as Table, MobileCardList, ActionsColumn, useSort } from './components/Table';
-export type { Column, TableProps, MobileCardListProps, MobileCardField, ActionsColumnOptions, ActionKind, SortState, SortDirection, StripeMode } from './components/Table';
+export type {
+  Column, TableProps, MobileCardListProps, MobileCardField, ActionsColumnOptions,
+  ActionKind, SortState, SortDirection, StripeMode,
+} from './components/Table';
 export { default as DataTable, usePagedData } from './components/DataTable';
 export type { DataTableProps } from './components/DataTable';
 export { Pagination } from './components/Pagination';
-export type { PaginationProps } from './components/Pagination';
+export type { PaginationProps, PaginationSelectionInfo } from './components/Pagination';
 export { default as DirectoryTree } from './components/DirectoryTree';
 export type { DirectoryTreeProps, DirectoryApi, DirectoryItem } from './components/DirectoryTree';
 export { default as Calendar } from './components/Calendar';
@@ -56,9 +50,24 @@ export type { CalendarProps, TemplateOption, ShiftOption, CalendarAssignment } f
 export { FilterBar } from './components/FilterBar';
 export type { FilterBarProps, FilterItem } from './components/FilterBar';
 
+/* Excel-выделение таблиц (Desktop) */
+export {
+  useTableSelection, computeSelectionStats, selectionToTsv,
+  copyTextToClipboard, cellKey, columnLetter,
+} from './tableSelection';
+export type { TableSelectionApi, TableSelectionState, SelectionStats } from './tableSelection';
+
+/* Персистентные фильтры страниц */
+export { usePersistentFilters } from './filters';
+export type { UsePersistentFiltersOptions } from './filters';
+
 /* Каркас */
-export { Header, ThemeSwitcher, LayoutToggle, MobileMenuButton, MOBILE_HEADER_MIN } from './components/Header';
-export type { HeaderProps, HeaderNavTab, HeaderNavTabChild, ThemeSwitcherProps, LayoutToggleProps, LayoutMode } from './components/Header';
+export {
+  Header, ThemeSwitcher, LayoutToggle, MobileMenuButton, MOBILE_HEADER_MIN,
+} from './components/Header';
+export type {
+  HeaderProps, HeaderNavTab, HeaderNavTabChild, ThemeSwitcherProps, LayoutToggleProps, LayoutMode,
+} from './components/Header';
 export { PageLayout } from './components/PageLayout';
 export type { PageLayoutProps, FooterConfig } from './components/PageLayout';
 export * from './components/Nav';
@@ -84,7 +93,10 @@ export { Histogram } from './components/charts/Histogram';
 export type { HistogramProps, HistogramDataItem } from './components/charts/Histogram';
 
 /* Ролевая модель */
-export { AclProvider, useAcl, useAclResources, useAclResource, registerResource, canView, canEdit, Acl } from './acl';
+export {
+  AclProvider, useAcl, useAclResources, useAclResource, registerResource,
+  canView, canEdit, Acl,
+} from './acl';
 export type { AclKind, AclResource, AclGrants, AclUser, AclProviderProps, AclProps } from './acl';
 
 /* Контекст приложения */
@@ -133,10 +145,10 @@ export type {
   ExcelCellStyleOptions, ExcelCellColumn,
 } from './excel';
 
-/* Хранилище: единые ключи настроек таблиц (L10) */
+/* Хранилище: единые ключи настроек таблиц и фильтров */
 export {
-  TABLE_COLUMNS_PREFIX, TABLE_MOBILE_FIELDS_PREFIX,
-  tableColumnsKey, tableMobileFieldsKey,
+  TABLE_COLUMNS_PREFIX, TABLE_MOBILE_FIELDS_PREFIX, FILTERS_PREFIX,
+  tableColumnsKey, tableMobileFieldsKey, filtersKey,
   hasBrowserStorage, readStoredJson, writeStoredJson,
 } from './storage';
 
