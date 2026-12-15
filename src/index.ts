@@ -1,7 +1,18 @@
 // index.ts - UI Kit
 // index.ts — публичный API UI Kit.
 //
-// ИЗМЕНЕНИЯ (Excel-выделение + персистентные фильтры):
+// ИЗМЕНЕНИЯ (второй способ входа — Keycloak / OIDC):
+//  • Экспортирован ./sso: useSsoProviders, SsoLoginButton, SsoButtons,
+//    SsoCallbackPage + normalizeSsoProviders / ssoLoginUrl / ssoFullLogout /
+//    safeReturnTo. Сервису достаточно двух строк:
+//      AuthPage extraActions={<SsoButtons theme={t} />}
+//      <Route path="/auth/callback" element={<SsoCallbackPage theme={t} onRefresh={refreshUser} />} />
+//    Дефолты meUrl='/api/auth/me' и loginPath='/login' совпадают с
+//    DEFAULT_ENDPOINTS createAppModule, поэтому пропсы обычно не нужны.
+//  • AuthPage получил extraActions / showPasswordForm / submitText /
+//    submittingText (обратно совместимо: onSuccess стал необязательным).
+//
+// Ранее (Excel-выделение + персистентные фильтры):
 //  • Экспортирован ./tableSelection: useTableSelection, computeSelectionStats,
 //    selectionToTsv, copyTextToClipboard, cellKey, columnLetter + типы
 //    TableSelectionApi / TableSelectionState / SelectionStats.
@@ -77,6 +88,17 @@ export { default as Modal } from './components/Modal';
 export type { ModalProps, ModalField } from './components/Modal';
 export { AuthPage } from './components/AuthPage';
 export type { AuthPageProps } from './components/AuthPage';
+
+/* Вход через внешнего провайдера (Keycloak / любой OIDC) */
+export {
+  useSsoProviders, SsoLoginButton, SsoButtons, SsoCallbackPage,
+  normalizeSsoProviders, ssoLoginUrl, ssoFullLogout, safeReturnTo,
+} from './sso';
+export type {
+  SsoProvider, AuthProvidersResponse, SsoUserLike, UseSsoProvidersOptions,
+  SsoLoginButtonProps, SsoButtonsProps, SsoCallbackPageProps,
+} from './sso';
+
 export { default as StatCard } from './components/StatCard';
 export type { StatCardProps } from './components/StatCard';
 export { default as LoadingOverlay } from './components/LoadingOverlay';

@@ -1,16 +1,23 @@
 // AuthPage.tsx - UI Kit
 // AuthPage.tsx — страница входа с орбами, темизацией и подписью автора.
 //
-// ИЗМЕНЕНИЯ (shorthand vs longhand, тот же класс конфликта, что и в Pagination):
-//  • Ссылка автора в футере больше не задаёт inline `color`, `borderBottom`
-//    и `transition`. Inline-shorthand перебивал CSS-правило
-//    `.kbs-auth-footer a:hover { color / border-bottom-color }`, поэтому
-//    подсветка при наведении не срабатывала. Цвет, рамка и переход теперь
-//    принадлежат CSS, тема управляет ими через --kbs-auth-accent.
-//    Добавлено видимое focus-visible состояние для клавиатуры.
+// ИЗМЕНЕНИЯ (второй способ входа — SSO/Keycloak):
+//  • ДОБАВЛЕН слот extraActions: содержимое рендерится ВНУТРИ карточки,
+//    под формой, с теми же отступами. Раньше сервисам приходилось рисовать
+//    SSO-кнопку position:fixed поверх страницы — она наезжала на форму
+//    на низких экранах и жила своей жизнью при смене темы.
+//    Типичное использование: extraActions={<SsoButtons theme={t} />} из ./sso.
+//  • ДОБАВЛЕН showPasswordForm (по умолчанию true): сервис, полностью
+//    переехавший на корпоративный вход, может оставить только SSO-кнопки.
+//    onSuccess стал необязательным — в SSO-only режиме он не нужен.
+//  • ДОБАВЛЕНЫ submitText / submittingText: подпись кнопки локалізуется
+//    без правки библиотеки (дефолты сохранены, вид не меняется).
 //
-// Ранее: орбы, анимация появления карточки, индикатор загрузки,
-// валидация полей, серверная ошибка через authError.
+// Ранее (shorthand vs longhand, тот же класс конфликта, что и в Pagination):
+//  • Ссылка автора в футере не задаёт inline color / borderBottom / transition —
+//    они принадлежат CSS, тема управляет ими через --kbs-auth-accent.
+//  • Орбы, анимация появления карточки, индикатор загрузки,
+//    валидация полей, серверная ошибка через authError.
 import {
   useState, useEffect, type CSSProperties, type FormEvent, type ReactNode,
 } from 'react';
@@ -28,7 +35,6 @@ const AUTH_CSS = `
 .kbs-auth-submit { touch-action: manipulation; }
 .kbs-auth-spinner { animation: kbs-auth-spin 0.7s linear infinite; }
 @keyframes kbs-auth-spin { to { transform: rotate(360deg); } }
-
 .kbs-auth-footer a {
   color: inherit; text-decoration: none; cursor: pointer; pointer-events: auto;
   border-bottom: 1px dotted transparent; touch-action: manipulation;
@@ -60,8 +66,8 @@ export interface AuthPageProps {
   theme: ThemeName;
   /** Смена темы. */
   onThemeChange: (theme: ThemeName) => void;
-  /** Submit: логин + пароль. Ошибку показывайте через authError. */
-  onSuccess: (login: string, password: string) => void | Promise<void>;
+  /** Submit: логин + пароль. Ошибку показывайте через authError. Не нужен при showPasswordForm={false}. */
+  onSuccess?: (login: string, password: string) => void | Promise<void>;
   /** Внешняя блокировка (идёт запрос). */
   loading?: boolean;
   /** Название сайта. @default 'Nexus' */
@@ -78,13 +84,26 @@ export interface AuthPageProps {
   authError?: string;
   /** Сброс серверной ошибки при вводе. */
   onClearAuthError?: () => void;
+  /**
+   * Дополнительный контент под формой: кнопки внешнего входа, ссылки.
+   * Рендерится внутри карточки с её отступами. Обычно — <SsoButtons />.
+   */
+  extraActions?: ReactNode;
+  /** Показывать форму «логин + пароль». false — только SSO. @default true */
+  showPasswordForm?: boolean;
+  /** Подпись кнопки входа. @default 'Войти' */
+  submitText?: string;
+  /** Подпись кнопки во время запроса. @default 'Signing in…' */
+  submittingText?: string;
 }
 
-/** Страница авторизации. */
+/** Страница авторизации: парольная форма и/или вход через внешнего провайдера. */
 export function AuthPage({
   t, theme, onThemeChange, onSuccess, loading: externalLoading,
   siteName = 'Nexus', logoSvg = '◈', onLogoClick,
   emailLabel = 'Email', emailType = 'email', authError, onClearAuthError,
+  extraActions, showPasswordForm = true,
+  submitText = 'Войти', submittingText = 'Signing in…',
 }: AuthPageProps) {
   const { isMobile, prefersReducedMotion } = useResponsive();
   const [email, setEmail] = useState('');
@@ -101,15 +120,19 @@ export function AuthPage({
   }, [prefersReducedMotion]);
 
   const busy = loading || !!externalLoading;
+
   const clearServer = () => { if (authError && onClearAuthError) onClearAuthError(); };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!onSuccess) return;
     setEmailError(''); setPasswordError(''); clearServer();
+
     let hasError = false;
     if (!email.trim()) { setEmailError('Поле обязательно'); hasError = true; }
     if (!password.trim()) { setPasswordError('Поле Пароль обязательно'); hasError = true; }
     if (hasError) return;
+
     setLoading(true);
     try { await onSuccess(email.trim(), password); } catch { /* ошибку показывает authError */ }
     finally { setLoading(false); }
@@ -118,6 +141,8 @@ export function AuthPage({
   const cardPadX = isMobile ? 20 : 32;
   const cardPadTop = isMobile ? 22 : 28;
   const cardPadBottom = isMobile ? 24 : 32;
+  // Под формой есть ещё блок SSO — не удваиваем нижний отступ.
+  const formPadBottom = extraActions ? 16 : cardPadBottom;
 
   return (
     <div className="kbs-auth" style={{
@@ -169,43 +194,61 @@ export function AuthPage({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} noValidate
-          style={{ padding: `0 ${cardPadX}px ${cardPadBottom}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <CustomInput label={emailLabel} theme={t} value={email}
-            type={emailType} error={emailError}
-            onChange={(v) => { setEmail(v); clearServer(); }} />
-          <CustomInput type="password" label="Пароль" theme={t} value={password} error={passwordError}
-            onChange={(v) => { setPassword(v); clearServer(); }} />
+        {showPasswordForm && (
+          <form onSubmit={handleSubmit} noValidate
+            style={{ padding: `0 ${cardPadX}px ${formPadBottom}px`, display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <CustomInput label={emailLabel} theme={t} value={email}
+              type={emailType} error={emailError}
+              onChange={(v) => { setEmail(v); clearServer(); }} />
 
-          {authError && (
-            <div role="alert" style={{ color: t.danger, fontSize: 13, textAlign: 'center', marginTop: -4, marginBottom: 4 }}>
-              {authError}
-            </div>
-          )}
+            <CustomInput type="password" label="Пароль" theme={t} value={password} error={passwordError}
+              onChange={(v) => { setPassword(v); clearServer(); }} />
 
-          <button type="submit" className="kbs-auth-submit" disabled={busy} aria-busy={busy}
-            style={{
-              padding: isMobile ? '14px 0' : '11px 0', minHeight: 48, borderRadius: 10, border: 'none',
-              background: busy ? t.bgSubmit : t.accent, color: t.accentText,
-              fontSize: 14, fontWeight: 700, fontFamily: 'system-ui',
-              cursor: busy ? 'not-allowed' : 'pointer',
-              transition: 'opacity 0.2s, transform 0.1s, background 0.2s, box-shadow 0.2s',
-              boxShadow: busy ? 'none' : `0 4px 20px ${t.accentGlow}`,
-              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4,
-            }}>
-            {busy ? (
-              <span style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                <span className="kbs-auth-spinner" style={{
-                  display: 'inline-block', width: 14, height: 14,
-                  border: `2px solid ${t.accentText}40`, borderTopColor: t.accentText, borderRadius: '50%',
-                }} />
-                Signing in…
-              </span>
-            ) : (
-              <>Войти <IcoLogIn s={15} /></>
+            {authError && (
+              <div role="alert" style={{ color: t.danger, fontSize: 13, textAlign: 'center', marginTop: -4, marginBottom: 4 }}>
+                {authError}
+              </div>
             )}
-          </button>
-        </form>
+
+            <button type="submit" className="kbs-auth-submit" disabled={busy} aria-busy={busy}
+              style={{
+                padding: isMobile ? '14px 0' : '11px 0', minHeight: 48, borderRadius: 10, border: 'none',
+                background: busy ? t.bgSubmit : t.accent, color: t.accentText,
+                fontSize: 14, fontWeight: 700, fontFamily: 'system-ui',
+                cursor: busy ? 'not-allowed' : 'pointer',
+                transition: 'opacity 0.2s, transform 0.1s, background 0.2s, box-shadow 0.2s',
+                boxShadow: busy ? 'none' : `0 4px 20px ${t.accentGlow}`,
+                display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 4,
+              }}>
+              {busy ? (
+                <span style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                  <span className="kbs-auth-spinner" style={{
+                    display: 'inline-block', width: 14, height: 14,
+                    border: `2px solid ${t.accentText}40`, borderTopColor: t.accentText, borderRadius: '50%',
+                  }} />
+                  {submittingText}
+                </span>
+              ) : (
+                <>{submitText} <IcoLogIn s={15} /></>
+              )}
+            </button>
+          </form>
+        )}
+
+        {/* Слот внешних способов входа: внутри карточки, в её отступах. */}
+        {extraActions && (
+          <div style={{
+            padding: `${showPasswordForm ? 0 : 4}px ${cardPadX}px ${cardPadBottom}px`,
+            display: 'flex', flexDirection: 'column', gap: 12,
+          }}>
+            {!showPasswordForm && authError && (
+              <div role="alert" style={{ color: t.danger, fontSize: 13, textAlign: 'center' }}>
+                {authError}
+              </div>
+            )}
+            {extraActions}
+          </div>
+        )}
       </div>
 
       <div className="kbs-auth-footer" style={{
