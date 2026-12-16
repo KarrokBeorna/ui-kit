@@ -1,7 +1,11 @@
-// festive.tsx — новогодние украшения шапки: мигающая гирлянда (SVG, ширина
-// измеряется — лампы всегда круглые и их количество адаптивно) и шапка
-// Деда Мороза на логотип. Всё pointer-events:none / user-select:none,
-// при prefers-reduced-motion гирлянда горит ровно, без мигания.
+// festive.tsx — новогодние украшения шапки.
+//
+// ИЗМЕНЕНИЕ: геометрия гирлянды теперь ПРОПОРЦИОНАЛЬНА высоте полосы.
+// Раньше провод/лампы имели фиксированные координаты (cy=18, glow r=8),
+// и при height=20–22 нижняя часть ламп обрезалась viewBox и блоком
+// логотипа на странице входа. Теперь всё считается в долях высоты
+// (низ свечения = 0.92h), ничего не выходит за полосу; zIndex поднят до 5,
+// чтобы гирлянда гарантированно лежала поверх последующих siblings.
 import { useRef, type CSSProperties } from 'react';
 import { useResizeObserver, useStyleTag } from '../hooks';
 
@@ -26,22 +30,32 @@ export function Garland({ height = 26, style }: GarlandProps) {
   const ref = useRef<HTMLDivElement>(null);
   const { width } = useResizeObserver(ref, 80);
   const w = Math.max(320, Math.round(width || 1200));
+  const h = height;
   const segments = Math.max(3, Math.round(w / 95));
   const sw = w / segments;
 
-  // Провод: цепочка квадратичных провисаний.
-  let wire = 'M0 3';
+  // Все координаты — доли высоты: низ свечения лампы = 0.92h.
+  const wireTop = h * 0.10;
+  const sag = h * 0.60;
+  const midY = (wireTop + sag) / 2;      // середина квадратичного провисания
+  const stemEnd = midY + h * 0.10;
+  const bulbCy = stemEnd + h * 0.17;
+  const bulbR = h * 0.16;
+  const glowR = h * 0.30;
+  const wireW = Math.max(1, h * 0.05);
+
+  let wire = `M0 ${wireTop}`;
   for (let i = 0; i < segments; i++) {
-    wire += ` Q ${(i + 0.5) * sw} 17 ${(i + 1) * sw} 3`;
+    wire += ` Q ${(i + 0.5) * sw} ${sag} ${(i + 1) * sw} ${wireTop}`;
   }
 
   return (
     <div ref={ref} aria-hidden="true" style={{
-      position: 'absolute', left: 0, right: 0, height,
-      pointerEvents: 'none', userSelect: 'none', zIndex: 3, ...style,
+      position: 'absolute', left: 0, right: 0, height: h,
+      pointerEvents: 'none', userSelect: 'none', zIndex: 5, ...style,
     }}>
-      <svg width="100%" height={height} viewBox={`0 0 ${w} ${height}`} preserveAspectRatio="none">
-        <path d={wire} fill="none" stroke="rgba(30,40,30,0.55)" strokeWidth="1.4" />
+      <svg width="100%" height={h} viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none">
+        <path d={wire} fill="none" stroke="rgba(30,40,30,0.55)" strokeWidth={wireW} />
         {Array.from({ length: segments }, (_, i) => {
           const x = (i + 0.5) * sw;
           const color = BULB_COLORS[i % BULB_COLORS.length];
@@ -50,10 +64,12 @@ export function Garland({ height = 26, style }: GarlandProps) {
               animationDelay: `${(i % 5) * 0.27}s`,
               animationDuration: `${1.5 + (i % 4) * 0.35}s`,
             }}>
-              <line x1={x} y1={10} x2={x} y2={13.5} stroke="rgba(30,40,30,0.55)" strokeWidth="1.2" />
-              <circle cx={x} cy={18} r={8} fill={color} opacity={0.28} />
-              <circle cx={x} cy={18} r={4.2} fill={color} />
-              <circle cx={x - 1.3} cy={16.6} r={1.3} fill="rgba(255,255,255,0.85)" />
+              <line x1={x} y1={midY} x2={x} y2={stemEnd}
+                stroke="rgba(30,40,30,0.55)" strokeWidth={wireW * 0.85} />
+              <circle cx={x} cy={bulbCy} r={glowR} fill={color} opacity={0.28} />
+              <circle cx={x} cy={bulbCy} r={bulbR} fill={color} />
+              <circle cx={x - bulbR * 0.3} cy={bulbCy - bulbR * 0.35} r={bulbR * 0.3}
+                fill="rgba(255,255,255,0.85)" />
             </g>
           );
         })}
@@ -77,12 +93,9 @@ export function SantaHat({ size = 26, style }: SantaHatProps) {
         transform: 'rotate(18deg)', pointerEvents: 'none', userSelect: 'none',
         filter: 'drop-shadow(0 2px 3px rgba(0,0,0,0.35))', zIndex: 2, ...style,
       }}>
-      {/* Красный колпак */}
       <path d="M10 45 C12 22 30 8 50 12 C44 20 42 30 45 44 Z" fill="#d92f2f" />
       <path d="M10 45 C12 30 20 16 34 11 C24 20 20 32 22 45 Z" fill="#b71f1f" opacity="0.6" />
-      {/* Меховая оторочка */}
       <rect x="6" y="42" width="44" height="13" rx="6.5" fill="#fdfdfd" stroke="#dfe3ee" strokeWidth="1.5" />
-      {/* Помпон */}
       <circle cx="50" cy="12" r="7" fill="#ffffff" stroke="#e3e7f2" strokeWidth="1.5" />
     </svg>
   );

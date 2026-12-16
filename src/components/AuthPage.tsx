@@ -1,14 +1,12 @@
 // AuthPage.tsx — страница входа с орбами, темизацией и подписью автора.
 //
-// ИЗМЕНЕНИЯ (оформление):
-//  • ThemeBackground за карточкой — сцена текущей темы видна и на входе.
-//  • Гирлянда по верхней кромке карточки + шапка Деда Мороза на логотипе
-//    (useDecor().festiveHeader).
-//  • Кнопка-палитра рядом с ThemeSwitcher открывает ThemePickerModal
-//    (выбор темы + отключение украшений и фона) — настройка доступна и гостю.
+// ИЗМЕНЕНИЕ (гирлянда): слой гирлянды поднят (zIndex 6) и отрисовывается
+// ПОВЕРХ блока логотипа; верхний отступ карточки увеличивается на высоту
+// гирлянды, когда оформление включено — название сайта больше не
+// «подрезает» лампы снизу. Геометрия ламп исправлена в festive.tsx.
 //
-// Ранее: extraActions (SSO-кнопки внутри карточки), showPasswordForm,
-// submitText/submittingText, CSS-hover ссылки автора, reduced-motion.
+// Ранее: ThemeBackground за карточкой, шапка Деда Мороза на логотипе,
+// кнопка-палитра открывает ThemePickerModal, extraActions/showPasswordForm.
 import {
   useState, useEffect, type CSSProperties, type FormEvent, type ReactNode,
 } from 'react';
@@ -116,8 +114,10 @@ export function AuthPage({
     finally { setLoading(false); }
   };
 
+  const GARLAND_H = 22;
   const cardPadX = isMobile ? 20 : 32;
-  const cardPadTop = isMobile ? 26 : 32;
+  // Под гирлянду резервируем место: логотип не наезжает на лампы.
+  const cardPadTop = (isMobile ? 26 : 32) + (festiveHeader ? GARLAND_H - 8 : 0);
   const cardPadBottom = isMobile ? 24 : 32;
   const formPadBottom = extraActions ? 16 : cardPadBottom;
 
@@ -162,7 +162,6 @@ export function AuthPage({
         transform: mounted ? 'translateY(0) scale(1)' : 'translateY(20px) scale(0.98)',
         transition: prefersReducedMotion ? 'none' : 'opacity 0.4s cubic-bezier(0.4,0,0.2,1), transform 0.4s cubic-bezier(0.4,0,0.2,1)',
       }}>
-        {festiveHeader && <Garland height={20} style={{ top: 0 }} />}
         <div style={{ padding: `${cardPadTop}px ${cardPadX}px 0` }}>
           <button type="button" className="kbs-auth-logo" onClick={onLogoClick} disabled={!onLogoClick}
             aria-label={onLogoClick ? 'На главную' : undefined}
@@ -232,6 +231,8 @@ export function AuthPage({
             {extraActions}
           </div>
         )}
+        {/* Гирлянда — последним слоем карточки и выше логотипа по z-index. */}
+        {festiveHeader && <Garland height={GARLAND_H} style={{ top: 0, zIndex: 6 }} />}
       </div>
       <div className="kbs-auth-footer" style={{
         position: 'fixed', bottom: 'max(10px, env(safe-area-inset-bottom, 0px))', left: 0, right: 0,
