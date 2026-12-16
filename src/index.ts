@@ -1,28 +1,17 @@
-// index.ts - UI Kit
 // index.ts — публичный API UI Kit.
 //
-// ИЗМЕНЕНИЯ (второй способ входа — Keycloak / OIDC):
-//  • Экспортирован ./sso: useSsoProviders, SsoLoginButton, SsoButtons,
-//    SsoCallbackPage + normalizeSsoProviders / ssoLoginUrl / ssoFullLogout /
-//    safeReturnTo. Сервису достаточно двух строк:
-//      AuthPage extraActions={<SsoButtons theme={t} />}
-//      <Route path="/auth/callback" element={<SsoCallbackPage theme={t} onRefresh={refreshUser} />} />
-//    Дефолты meUrl='/api/auth/me' и loginPath='/login' совпадают с
-//    DEFAULT_ENDPOINTS createAppModule, поэтому пропсы обычно не нужны.
-//  • AuthPage получил extraActions / showPasswordForm / submitText /
-//    submittingText (обратно совместимо: onSuccess стал необязательным).
+// ИЗМЕНЕНИЯ (оформление):
+//  • ./decor: useDecor — глобальные переключатели «гирлянда + шапка» и
+//    «анимированный фон» (localStorage, синхронизация вкладок, без провайдера).
+//  • ./components/festive: SantaHat, Garland, PaletteGlyph.
+//  • ./components/ThemeBackground: фон-сцена по теме (снег / звёзды /
+//    неоновые круги / кибер-сетка / листопад / море и пляж) + BACKGROUND_SCENE_LABELS.
+//  • ./components/ThemePickerModal: модалка выбора темы с переключателями
+//    украшений. PageLayout и AuthPage открывают её кнопкой-палитрой;
+//    Header получил проп onThemeSettingsClick.
 //
-// Ранее (Excel-выделение + персистентные фильтры):
-//  • Экспортирован ./tableSelection: useTableSelection, computeSelectionStats,
-//    selectionToTsv, copyTextToClipboard, cellKey, columnLetter + типы
-//    TableSelectionApi / TableSelectionState / SelectionStats.
-//  • Экспортирован ./filters: usePersistentFilters — фильтры страниц в
-//    localStorage (переживают смену страницы и обновление браузера).
-//  • Из ./storage дополнительно FILTERS_PREFIX / filtersKey.
-//  • Из ./components/Pagination — тип PaginationSelectionInfo.
-//
-// Ранее: excel-хелперы, темы forest/beach, helpers цвета, ключи хранилища,
-// MutationRunResult. Базовые стили инжектятся провайдерами (styles/global.ts).
+// Ранее: SSO (useSsoProviders / SsoButtons / SsoCallbackPage), Excel-выделение
+// таблиц, usePersistentFilters, excel-хелперы, темы forest/beach, useMutation.
 
 /* Поля */
 export { default as CustomInput } from './components/CustomInput';
@@ -88,6 +77,16 @@ export { default as Modal } from './components/Modal';
 export type { ModalProps, ModalField } from './components/Modal';
 export { AuthPage } from './components/AuthPage';
 export type { AuthPageProps } from './components/AuthPage';
+
+/* Оформление: настройки, украшения, анимированный фон, модалка темы */
+export { useDecor } from './decor';
+export type { DecorState, DecorApi } from './decor';
+export { SantaHat, Garland, PaletteGlyph } from './components/festive';
+export type { SantaHatProps, GarlandProps } from './components/festive';
+export { default as ThemeBackground, BACKGROUND_SCENE_LABELS } from './components/ThemeBackground';
+export type { ThemeBackgroundProps } from './components/ThemeBackground';
+export { default as ThemePickerModal } from './components/ThemePickerModal';
+export type { ThemePickerModalProps } from './components/ThemePickerModal';
 
 /* Вход через внешнего провайдера (Keycloak / любой OIDC) */
 export {

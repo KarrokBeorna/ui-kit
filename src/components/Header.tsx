@@ -1,22 +1,15 @@
 // Header.tsx — единая шапка (horizontal / vertical / mobile drawer) + ThemeSwitcher + LayoutToggle.
 //
-// ИЗМЕНЕНИЯ (Блок 2):
-//  • Проп mobileEmbedded: на мобильном рендерит только бургер + логотип
-//    (инлайн-фрагмент для встраивания в строку заголовка страницы).
-//  • Экспорт MobileMenuButton — автономная кнопка мобильного меню.
-//  • Экспорт MOBILE_HEADER_MIN = 48 (единая высота мобильного бара и drawer-шапки).
-//  • Мобильный бар: minHeight 56 → 48, padding 10px → 6px, логотип 30 → 28.
-//  • Десктопный горизонтальный бар: height 56 → 52.
-//  • Drawer-шапка: padding 14px 16px → 6px 8px 6px 12px, minHeight 48, логотип 26.
+// ИЗМЕНЕНИЯ (новогоднее оформление):
+//  • useDecor().festiveHeader: гирлянда (Garland) вдоль нижнего края
+//    горизонтальной/мобильной шапки и верхнего края вертикальной; шапка
+//    Деда Мороза (SantaHat) на каждом экземпляре логотипа.
+//  • Новый проп onThemeSettingsClick: кнопка-палитра открывает
+//    ThemePickerModal (выбор темы + отключение украшений и фона).
+//    В мобильном drawer — отдельная строка «Оформление и тема».
 //
-// ИЗМЕНЕНИЯ (Блок 3):
-//  • ThemeSwitcher compact stretch: padding '10px 0' → '0'.
-//  • Блок темы в мобильном drawer: padding 14 → '8px 12px', gap 8 → 6,
-//    minButtonHeight 44 → 15.
-//
-// Ранее:
-//  • showNavigation=false убирает всю навигацию.
-//  • Модалка смены пароля встраивается автоматически при onPasswordChange.
+// Ранее: mobileEmbedded, MobileMenuButton, MOBILE_HEADER_MIN=48,
+// компактные контролы, модалка смены пароля при onPasswordChange.
 import React, {
   memo, useCallback, useEffect, useId, useMemo, useRef, useState,
   type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject,
@@ -28,97 +21,59 @@ import { useBodyScrollLock, useIsoLayoutEffect, useStyleTag } from '../hooks';
 import { IcoLogIn, IcoLogOut, IcoChevronLeft, IcoChevronRight, IcoX, IcoHorHeader, IcoVerHeader } from './icons';
 import Modal from './Modal';
 import CustomInput from './CustomInput';
+import { SantaHat, Garland, PaletteGlyph } from './festive';
+import { useDecor } from '../decor';
 
 /* ───────────────────────── Типы ───────────────────────── */
-
-/** Пункт подменю шапки. */
 export interface HeaderNavTabChild {
   id: string;
   label: string;
   icon?: ReactNode;
-  /** Видимость по состоянию авторизации. */
   visible?: (isLoggedIn: boolean) => boolean;
 }
-
-/** Пункт навигации шапки. */
 export interface HeaderNavTab {
   id: string;
   label: string;
   icon: ReactNode;
   visible?: (isLoggedIn: boolean) => boolean;
   children?: HeaderNavTabChild[];
-  /** 'replace' — метка/иконка активного ребёнка заменяет родителя. */
   displayMode?: 'keep' | 'replace';
 }
-
-/** Раскладка десктопной шапки. */
 export type LayoutMode = 'horizontal' | 'vertical';
 
 export interface HeaderProps {
-  /** Тема оформления. */
   t: Theme;
-  /** Раскладка десктопа; на мобильном всегда drawer. @default 'horizontal' */
   layout?: LayoutMode;
-  /** Активный пункт (id таба или ребёнка). */
   activeTab: string;
-  /** Навигация. */
   onTabChange: (id: string) => void;
-  /** Авторизован ли пользователь. */
   isLoggedIn: boolean;
-  /** Клик «Войти». */
   onSignIn: () => void;
-  /** Клик «Выйти». */
   onSignOut: () => void;
-  /** Имя пользователя. */
   userName?: string;
-  /** Пункты навигации (уже отфильтрованные по правам). */
   navTabs: HeaderNavTab[];
-  /** Показывать навигацию: пункты, бургер и мобильный drawer. @default true */
   showNavigation?: boolean;
-  /** Название сайта. @default 'Nexus' */
   siteName?: string;
-  /** Логотип. @default '◈' */
   logoSvg?: ReactNode;
-  /** Клик «Профиль». */
   onProfileClick?: () => void;
-  /** Показывать «Настройки» в меню пользователя. */
   showSettings?: boolean;
-  /** Клик «Настройки». */
   onSettingsClick?: () => void;
-  /** Показывать переключатель раскладки. */
   showLayoutToggle?: boolean;
-  /** Показывать переключатель темы. */
   showThemeSwitcher?: boolean;
-  /** Колбэк смены раскладки. */
   onLayoutChange?: (mode: LayoutMode) => void;
-  /** Текущая тема. */
   currentTheme?: ThemeName;
-  /** Колбэк смены темы. */
   onThemeChange?: (theme: ThemeName) => void;
-  /** Показывать московское время. */
   showMoscowTime?: boolean;
-  /** Смена пароля: модалка встраивается автоматически. */
   onPasswordChange?: (oldPassword: string, newPassword: string) => Promise<void> | void;
-  /** Ключ персиста состояния навигации. @default 'kbs-ui-nav' */
   navStateKey?: string;
-  /** Компактные контролы. */
   compactControls?: boolean;
-  /**
-   * Мобильный: не рендерить собственную шапку-бар, а отдать наружу только
-   * бургер + логотип (для встраивания рядом с заголовком страницы).
-   * Используется PageLayout, когда на странице есть title/actions.
-   * На десктопе игнорируется. @default false
-   */
   mobileEmbedded?: boolean;
+  /** Открывает модалку «Оформление и тема» (темы + украшения + фон). */
+  onThemeSettingsClick?: () => void;
 }
 
-/* ───────────────────────── Константы ───────────────────────── */
-
-/** Единая высота мобильной шапки и шапки drawer (было 56+). */
 export const MOBILE_HEADER_MIN = 48;
 
 /* ───────────────────────── Стили ───────────────────────── */
-
 const HEADER_CSS = `
 .kbs-nav-pill { border-radius: 9px; }
 .kbs-nav-btn, .kbs-nav-chev { background: transparent; color: var(--kbs-text-muted); font-weight: 400; transition: background .2s cubic-bezier(.4,0,.2,1), color .2s cubic-bezier(.4,0,.2,1); }
@@ -172,7 +127,6 @@ const MOBILE_CSS = `
 @media (prefers-reduced-motion:reduce) { .kbs-m-btn, .kbs-m-drawer, .kbs-m-scrim, .kbs-m-chev { transition:none !important; } }
 `;
 
-/** zIndex порталов шапки: выше шестерёнки таблицы (400), ниже модалок (1000). */
 const MENU_Z = 900;
 
 function headerVars(t: Theme): CSSProperties {
@@ -195,8 +149,22 @@ function NavIcon({ size, children }: { size: number; children: ReactNode }) {
   );
 }
 
-/* ───────────────────────── ThemeSwitcher ───────────────────────── */
+/** Кнопка «Оформление и тема» (палитра). */
+function ThemeSettingsButton({ t, onClick }: { t: Theme; onClick: () => void }) {
+  return (
+    <button type="button" className="kbs-icon-btn" onClick={onClick}
+      aria-label="Оформление и тема" title="Оформление и тема: палитра, гирлянда, фон"
+      style={{
+        width: 32, height: 32, padding: 0, border: 'none', borderRadius: 8,
+        cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        touchAction: 'manipulation',
+      }}>
+      <PaletteGlyph s={17} />
+    </button>
+  );
+}
 
+/* ───────────────────────── ThemeSwitcher ───────────────────────── */
 const PREFERRED: ThemeName[] = ['dark', 'light', 'vibrant', 'ocean'];
 const THEME_OPTIONS = (() => {
   const keys = Object.keys(themes) as ThemeName[];
@@ -217,21 +185,14 @@ const THEME_CSS = `
 `;
 
 export interface ThemeSwitcherProps {
-  /** Активная тема. */
   theme: ThemeName;
-  /** Колбэк смены темы. */
   onChange: (theme: ThemeName) => void;
-  /** Тема оформления (токены). */
   t: Theme;
-  /** Только точки без подписей. */
   compact?: boolean;
-  /** Растянуть на всю ширину. */
   stretch?: boolean;
-  /** Минимальная высота кнопки (тач-таргет). */
   minButtonHeight?: number;
 }
 
-/** Сегментированный переключатель темы (radiogroup + стрелки). */
 export const ThemeSwitcher = memo(function ThemeSwitcher({
   theme, onChange, t, compact = false, stretch = false, minButtonHeight,
 }: ThemeSwitcherProps) {
@@ -249,11 +210,8 @@ export const ThemeSwitcher = memo(function ThemeSwitcher({
     const cr = wrap.getBoundingClientRect(), br = btn.getBoundingClientRect();
     setPill({ left: br.left - cr.left, width: br.width, ready: true });
   }, [activeIdx]);
-
   const measureRef = useRef(measure); measureRef.current = measure;
-
   useIsoLayoutEffect(() => { measure(); }, [measure, compact, stretch, minButtonHeight, isTouch]);
-
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap || typeof ResizeObserver === 'undefined') return;
@@ -305,7 +263,6 @@ export const ThemeSwitcher = memo(function ThemeSwitcher({
             style={{
               position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
               flex: stretch ? 1 : undefined, gap: compact ? 0 : 6,
-              // Блок 3: compact stretch padding уменьшен с '10px 0' до '6px 0'
               padding: compact ? (stretch ? '0' : '4px 7px') : '6px 16px',
               minHeight: minH,
               border: 'none', borderRadius: 7, cursor: 'pointer', fontSize: 13, fontFamily: 'system-ui',
@@ -326,7 +283,6 @@ export const ThemeSwitcher = memo(function ThemeSwitcher({
   );
 });
 
-/** Компактный переключатель темы: кнопка-точка + поповер в портале. */
 const CompactThemeSwitcher = memo(function CompactThemeSwitcher({
   theme, onChange, t, size = 24,
 }: ThemeSwitcherProps & { size?: number }) {
@@ -462,7 +418,6 @@ const CompactThemeSwitcher = memo(function CompactThemeSwitcher({
 });
 
 /* ───────────────────────── LayoutToggle ───────────────────────── */
-
 const LAYOUT_CSS = `
 .kbs-layout-btn { background: transparent; color: var(--lt-muted); transition: background .2s ease, color .2s ease; }
 .kbs-layout-btn[aria-pressed="true"] { background: var(--lt-accent); color: var(--lt-on); }
@@ -473,24 +428,18 @@ const LAYOUT_CSS = `
 .kbs-layout-btn:focus-visible, .kbs-icon-btn:focus-visible { outline: 2px solid var(--lt-accent); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .kbs-layout-btn, .kbs-icon-btn { transition: none !important; } }
 `;
-
 const ltVars = (t: Theme): CSSProperties => ({
   '--lt-accent': t.accent, '--lt-on': t.accentText,
   '--lt-muted': t.textMuted, '--lt-text': t.text, '--lt-hover': t.navHoverBg,
 } as CSSProperties);
 
 export interface LayoutToggleProps {
-  /** Текущая раскладка. */
   mode: LayoutMode;
-  /** Колбэк смены раскладки. */
   onChange: (mode: LayoutMode) => void;
-  /** Тема оформления. */
   theme: Theme;
-  /** Минимальная высота кнопки. */
   minButtonHeight?: number;
 }
 
-/** Переключатель горизонтальной/вертикальной шапки. */
 export const LayoutToggle = memo(function LayoutToggle({ mode, onChange, theme: t, minButtonHeight }: LayoutToggleProps) {
   useStyleTag('kbs-layout-toggle-css', LAYOUT_CSS);
   const { isTouch } = useResponsive();
@@ -538,7 +487,6 @@ const CompactLayoutToggle = memo(function CompactLayoutToggle({ mode, onChange, 
 });
 
 /* ───────────────────────── Московское время ───────────────────────── */
-
 const MSK_FORMAT = new Intl.DateTimeFormat('ru-RU', {
   timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', hour12: false,
 });
@@ -585,7 +533,6 @@ function MoscowTimeWidget({ t, stacked = false, size = 46 }: { t: Theme; stacked
 }
 
 /* ───────────────────────── Смена пароля ───────────────────────── */
-
 function ChangePasswordModal({ t, isOpen, onClose, onSubmit }: {
   t: Theme; isOpen: boolean; onClose: () => void;
   onSubmit: (oldPassword: string, newPassword: string) => Promise<void> | void;
@@ -645,14 +592,14 @@ function ChangePasswordModal({ t, isOpen, onClose, onSubmit }: {
 }
 
 /* ───────────────────────── Контролы / меню ───────────────────────── */
-
-function Controls({ t, compact, direction, showLayoutToggle, showThemeSwitcher, layout, onLayoutChange, currentTheme, onThemeChange }: {
+function Controls({ t, compact, direction, showLayoutToggle, showThemeSwitcher, layout, onLayoutChange, currentTheme, onThemeChange, onThemeSettingsClick }: {
   t: Theme; compact: boolean; direction: 'row' | 'column';
   showLayoutToggle?: boolean; showThemeSwitcher?: boolean;
   layout: LayoutMode; onLayoutChange?: (m: LayoutMode) => void;
   currentTheme?: ThemeName; onThemeChange?: (n: ThemeName) => void;
+  onThemeSettingsClick?: () => void;
 }) {
-  if (!showLayoutToggle && !showThemeSwitcher) return null;
+  if (!showLayoutToggle && !showThemeSwitcher && !onThemeSettingsClick) return null;
   return (
     <div style={{
       display: 'flex', flexDirection: direction, gap: direction === 'column' ? 2 : 6,
@@ -668,11 +615,11 @@ function Controls({ t, compact, direction, showLayoutToggle, showThemeSwitcher, 
           ? <CompactThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} size={24} />
           : <ThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} compact />
       )}
+      {onThemeSettingsClick && <ThemeSettingsButton t={t} onClick={onThemeSettingsClick} />}
     </div>
   );
 }
 
-/** Поведение меню: dismiss по клику вне (учитывая портал) + клавиатура. */
 function useMenuBehavior(
   open: boolean,
   containerRef: RefObject<HTMLElement | null>,
@@ -717,7 +664,6 @@ function useMenuBehavior(
   }, [open, containerRef, triggerRef, menuRef]);
 }
 
-/** Меню в портале: fixed от якоря, не обрезается nav/aside, zIndex 900. */
 function AnchoredMenu({ t, open, anchorRef, menuRef, align = 'left', width = 190, id, onClose, children }: {
   t: Theme; open: boolean; anchorRef: RefObject<HTMLElement | null>;
   menuRef: RefObject<HTMLDivElement>;
@@ -796,14 +742,12 @@ function UserBlock({ t, userName, isLoggedIn, onSignIn, onSignOut, onProfileClic
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-
   const close = useCallback(() => {
     const active = document.activeElement;
     const inside = !!active && (wrapRef.current?.contains(active) || menuRef.current?.contains(active));
     if (inside) btnRef.current?.focus();
     setOpen(false);
   }, []);
-
   useMenuBehavior(open, wrapRef, btnRef, close, menuRef);
 
   if (!isLoggedIn) {
@@ -825,7 +769,6 @@ function UserBlock({ t, userName, isLoggedIn, onSignIn, onSignOut, onProfileClic
   if (onSettingsClick) items.push({ id: 'settings', label: '⚙ Настройки', run: onSettingsClick });
   if (onPasswordChangeRequest) items.push({ id: 'password', label: '🔑 Сменить пароль', run: onPasswordChangeRequest });
   items.push({ id: 'signout', label: 'Выйти', run: onSignOut, danger: true });
-
   const showName = !collapsed && !hideName;
 
   return (
@@ -876,7 +819,6 @@ function UserBlock({ t, userName, isLoggedIn, onSignIn, onSignOut, onProfileClic
 }
 
 /* ───────────────────────── Персист навигации ───────────────────────── */
-
 const filterChildren = (tab: HeaderNavTab, isLoggedIn: boolean): HeaderNavTabChild[] =>
   (tab.children ?? []).filter((c) => (c.visible ? c.visible(isLoggedIn) : true));
 
@@ -927,9 +869,9 @@ function usePersistedNavState(storageKey: string, activeTab: string, navTabs: He
 }
 
 /* ───────────────────────── Horizontal (desktop) ───────────────────────── */
-
 function DesktopHorizontalHeader(p: HeaderProps & { onPasswordChangeRequest?: () => void }) {
   const { isTablet } = useResponsive();
+  const { festiveHeader } = useDecor();
   const {
     t, activeTab, onTabChange, isLoggedIn, onSignIn, onSignOut, userName, navTabs,
     showNavigation = true, siteName = 'Nexus', logoSvg = '◈',
@@ -937,35 +879,36 @@ function DesktopHorizontalHeader(p: HeaderProps & { onPasswordChangeRequest?: ()
     showLayoutToggle = false, showThemeSwitcher = false, layout = 'horizontal', onLayoutChange,
     currentTheme, onThemeChange, showMoscowTime = false,
     navStateKey = 'kbs-ui-nav', compactControls = false, onPasswordChangeRequest,
+    onThemeSettingsClick,
   } = p;
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const { lastSelectedChild, setLastSelectedChild } = usePersistedNavState(navStateKey, activeTab, navTabs);
-
   useEffect(() => { setOpenMenuId(null); }, [activeTab]);
-
   const visibleTabs = useMemo(
     () => (showNavigation ? navTabs.filter((tab) => (tab.visible ? tab.visible(isLoggedIn) : true)) : []),
     [navTabs, isLoggedIn, showNavigation]);
-
   const pick = useCallback((parentId: string, childId: string) =>
     setLastSelectedChild((prev) => ({ ...prev, [parentId]: childId })), [setLastSelectedChild]);
-
   const compact = compactControls || isTablet;
 
   return (
     <header style={{
       ...headerVars(t), display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-      padding: isTablet ? '0 12px' : '0 24px', height: 52, boxSizing: 'border-box',  // ← было 56
+      padding: isTablet ? '0 12px' : '0 24px', height: 52, boxSizing: 'border-box',
       background: t.bgSurface, borderBottom: `1px solid ${t.border}`,
       boxShadow: t.shadow, position: 'sticky', top: 0, zIndex: 100, gap: 12,
     }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
         <div style={{
+          position: 'relative',
           width: 28, height: 28, background: t.accent, borderRadius: 8,
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           fontSize: 14, color: t.accentText, fontWeight: 700, fontFamily: 'system-ui',
           boxShadow: `0 0 16px ${t.accentGlow}`,
-        }}>{logoSvg}</div>
+        }}>
+          {logoSvg}
+          {festiveHeader && <SantaHat size={26} />}
+        </div>
         {!isTablet && (
           <span style={{ fontFamily: 'system-ui', fontWeight: 700, fontSize: 15, color: t.text, letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>
             {siteName}
@@ -992,13 +935,15 @@ function DesktopHorizontalHeader(p: HeaderProps & { onPasswordChangeRequest?: ()
         <Controls t={t} compact={compact} direction={compactControls ? 'column' : 'row'}
           layout={layout} onLayoutChange={onLayoutChange}
           currentTheme={currentTheme} onThemeChange={onThemeChange}
-          showLayoutToggle={showNavigation && showLayoutToggle} showThemeSwitcher={showThemeSwitcher} />
+          showLayoutToggle={showNavigation && showLayoutToggle} showThemeSwitcher={showThemeSwitcher}
+          onThemeSettingsClick={onThemeSettingsClick} />
         {showMoscowTime && <MoscowTimeWidget t={t} size={isTablet ? 26 : 46} />}
         <UserBlock t={t} userName={userName} isLoggedIn={isLoggedIn}
           onSignIn={onSignIn} onSignOut={onSignOut} onProfileClick={onProfileClick}
           onSettingsClick={showSettings ? onSettingsClick : undefined}
           onPasswordChangeRequest={onPasswordChangeRequest} hideName={isTablet} />
       </div>
+      {festiveHeader && <Garland height={26} style={{ bottom: -14 }} />}
     </header>
   );
 }
@@ -1016,13 +961,11 @@ function HorizontalNavEntry({ t, tab, activeTab, isLoggedIn, lastChildId, open, 
   const chevRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
-
   const close = useCallback(() => {
     const a = document.activeElement;
     if (a && (wrapRef.current?.contains(a) || menuRef.current?.contains(a))) chevRef.current?.focus();
     setOpen(false);
   }, [setOpen]);
-
   useMenuBehavior(open, wrapRef, chevRef, close, menuRef);
 
   const navigate = () => {
@@ -1076,11 +1019,11 @@ function HorizontalNavEntry({ t, tab, activeTab, isLoggedIn, lastChildId, open, 
 }
 
 /* ───────────────────────── Vertical (desktop) ───────────────────────── */
-
 const VERTICAL_EXPANDED_WIDTH = 220;
 const VERTICAL_COLLAPSED_WIDTH = 64;
 
 function DesktopVerticalHeader(p: HeaderProps & { onPasswordChangeRequest?: () => void }) {
+  const { festiveHeader } = useDecor();
   const {
     t, activeTab, onTabChange, isLoggedIn, onSignIn, onSignOut, userName, navTabs,
     showNavigation = true, siteName = 'Nexus', logoSvg = '◈',
@@ -1088,6 +1031,7 @@ function DesktopVerticalHeader(p: HeaderProps & { onPasswordChangeRequest?: () =
     showLayoutToggle = false, showThemeSwitcher = false, layout = 'vertical', onLayoutChange,
     currentTheme, onThemeChange, showMoscowTime = false,
     navStateKey = 'kbs-ui-nav', compactControls = false, onPasswordChangeRequest,
+    onThemeSettingsClick,
   } = p;
   const collapsedKey = `${navStateKey}:collapsed`;
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -1124,25 +1068,31 @@ function DesktopVerticalHeader(p: HeaderProps & { onPasswordChangeRequest?: () =
       return next;
     });
   const w = collapsed ? VERTICAL_COLLAPSED_WIDTH : VERTICAL_EXPANDED_WIDTH;
+
   return (
     <aside className="kbs-aside" style={{
       ...headerVars(t), width: w, height: '100%', background: t.bgSurface, boxSizing: 'border-box',
       borderRight: `1px solid ${t.border}`, boxShadow: t.shadow,
-      display: 'flex', flexDirection: 'column',
+      display: 'flex', flexDirection: 'column', position: 'relative',
       transition: 'width .32s cubic-bezier(.4,0,.2,1)', overflow: 'hidden', flexShrink: 0,
     }}>
+      {festiveHeader && <Garland height={22} style={{ top: -2 }} />}
       <div style={{
         display: 'flex', alignItems: 'center', justifyContent: collapsed ? 'center' : 'space-between',
-        padding: collapsed ? '18px 0' : '16px 16px 16px 18px',
+        padding: collapsed ? '22px 0 18px' : '20px 16px 16px 18px',
         borderBottom: `1px solid ${t.borderSubtle}`, flexShrink: 0,
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: collapsed ? 0 : 10, overflow: 'hidden' }}>
           <div style={{
+            position: 'relative',
             width: 30, height: 30, background: t.accent, borderRadius: 9,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             fontSize: 16, color: t.accentText, fontWeight: 700, flexShrink: 0,
             boxShadow: `0 0 16px ${t.accentGlow}`,
-          }}>{logoSvg}</div>
+          }}>
+            {logoSvg}
+            {festiveHeader && <SantaHat size={28} />}
+          </div>
           <span style={{
             fontFamily: 'system-ui', fontWeight: 700, fontSize: 15, color: t.text,
             letterSpacing: '-0.01em', whiteSpace: 'nowrap',
@@ -1243,12 +1193,13 @@ function DesktopVerticalHeader(p: HeaderProps & { onPasswordChangeRequest?: () =
           );
         })}
       </nav>
-      {((showNavigation && showLayoutToggle) || showThemeSwitcher) && (
+      {((showNavigation && showLayoutToggle) || showThemeSwitcher || onThemeSettingsClick) && (
         <div style={{ padding: 8, borderTop: `1px solid ${t.borderSubtle}`, display: 'flex', justifyContent: 'center', alignItems: 'center', flexShrink: 0 }}>
           <Controls t={t} compact={compactControls || collapsed} direction={collapsed ? 'column' : 'row'}
             layout={layout} onLayoutChange={onLayoutChange}
             currentTheme={currentTheme} onThemeChange={onThemeChange}
-            showLayoutToggle={showNavigation && showLayoutToggle} showThemeSwitcher={showThemeSwitcher} />
+            showLayoutToggle={showNavigation && showLayoutToggle} showThemeSwitcher={showThemeSwitcher}
+            onThemeSettingsClick={onThemeSettingsClick} />
         </div>
       )}
       <div style={{
@@ -1267,7 +1218,6 @@ function DesktopVerticalHeader(p: HeaderProps & { onPasswordChangeRequest?: () =
 }
 
 /* ───────────────────────── Mobile drawer ───────────────────────── */
-
 const TOUCH = 48;
 
 function MIco({ size, children }: { size: number; children?: ReactNode }) {
@@ -1275,32 +1225,27 @@ function MIco({ size, children }: { size: number; children?: ReactNode }) {
   return <span className="kbs-m-icon" style={{ width: size, height: size, fontSize: size }}>{children}</span>;
 }
 
-/**
- * Автономная кнопка мобильного меню (бургер + drawer).
- * Используется в PageLayout при скрытии полноценного Header на мобильном.
- * Экспортируется для прямого использования.
- */
+/** Автономная кнопка мобильного меню (бургер + drawer). */
 export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: () => void }) {
+  const { festiveHeader } = useDecor();
   const {
     t, activeTab, onTabChange, isLoggedIn, onSignIn, onSignOut, userName, navTabs,
     showNavigation = true, siteName = 'Nexus', logoSvg = '◈', currentTheme, onThemeChange,
     showThemeSwitcher = false,
     onProfileClick, onPasswordChangeRequest, onSettingsClick, showSettings = false,
+    onThemeSettingsClick,
   } = p;
   const { prefersReducedMotion } = useResponsive();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const drawerRef = useRef<HTMLElement>(null);
   const drawerId = useId();
-
   const close = useCallback(() => {
     const drawer = drawerRef.current;
     if (drawer && drawer.contains(document.activeElement)) triggerRef.current?.focus();
     setOpen(false);
   }, []);
-
   useBodyScrollLock(open && showNavigation);
-
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const visibleTabs = useMemo(() =>
     (showNavigation ? navTabs : [])
@@ -1486,18 +1431,22 @@ export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: ()
                 : `transform .25s cubic-bezier(.4,0,.2,1), visibility 0s linear ${open ? '0s' : '.25s'}`,
               willChange: 'transform',
             }}>
-            {/* Шапка drawer: ужата до высоты мобильного бара (48px) */}
             <div style={{
+              position: 'relative',
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               padding: '6px 8px 6px 12px', minHeight: MOBILE_HEADER_MIN, boxSizing: 'border-box',
               borderBottom: `1px solid ${t.border}`, flexShrink: 0,
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                 <div style={{
+                  position: 'relative',
                   width: 26, height: 26, background: t.accent, borderRadius: 7,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                   fontSize: 13, color: t.accentText, fontWeight: 700, flexShrink: 0,
-                }}>{logoSvg}</div>
+                }}>
+                  {logoSvg}
+                  {festiveHeader && <SantaHat size={24} />}
+                </div>
                 <span style={{
                   fontWeight: 700, fontSize: 14,
                   overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -1511,16 +1460,31 @@ export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: ()
                 }}>
                 <IcoX s={18} />
               </button>
+              {festiveHeader && <Garland height={20} style={{ bottom: -11 }} />}
             </div>
             <nav className="kbs-m-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 8 }}>
               {visibleTabs.map((tab) =>
                 tab.children && tab.children.length > 0 ? renderGroup(tab) : renderLeaf(tab, activeTab === tab.id, 0))}
             </nav>
+            {onThemeSettingsClick && (
+              <div style={{ padding: '4px 8px', borderTop: `1px solid ${t.border}`, flexShrink: 0 }}>
+                <button type="button" className="kbs-m-btn"
+                  onClick={() => { close(); onThemeSettingsClick(); }}
+                  style={{
+                    width: '100%', minHeight: TOUCH, padding: '12px 16px', color: t.text,
+                    borderRadius: 10, textAlign: 'left', fontSize: 15, fontFamily: 'inherit',
+                    display: 'flex', alignItems: 'center', gap: 12,
+                  }}>
+                  <span style={{ display: 'flex', color: t.accent }}><PaletteGlyph s={18} /></span>
+                  Оформление и тема
+                </button>
+              </div>
+            )}
             {showThemeSwitcher && currentTheme && onThemeChange && (
               <div style={{
-                padding: '8px 12px',  // ← было 14
+                padding: '8px 12px',
                 borderTop: `1px solid ${t.border}`, flexShrink: 0,
-                display: 'flex', flexDirection: 'column', gap: 6,  // ← было gap: 8
+                display: 'flex', flexDirection: 'column', gap: 6,
               }}>
                 <div style={{ fontSize: 11, color: t.textMuted, textTransform: 'uppercase', letterSpacing: '0.07em' }}>Тема</div>
                 <ThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} compact stretch minButtonHeight={15} />
@@ -1554,8 +1518,8 @@ export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: ()
                     display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
                     boxShadow: `0 2px 16px ${t.accentGlow}`,
                   }}>
-                    <IcoLogIn s={16} /> Войти
-                  </button>
+                  <IcoLogIn s={16} /> Войти
+                </button>
               )}
             </div>
           </aside>
@@ -1565,18 +1529,14 @@ export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: ()
   );
 }
 
-/**
- * Мобильная шапка: полноценный бар или embedded-режим (только бургер + логотип).
- * Используется внутри Header; также экспортируется как MobileMenuButton.
- */
 function MobileDrawerHeader(p: HeaderProps & { onPasswordChangeRequest?: () => void }) {
+  const { festiveHeader } = useDecor();
   const {
     t, siteName = 'Nexus', logoSvg = '◈', showMoscowTime = false,
     mobileEmbedded = false,
   } = p;
   const vars = { '--m-accent': t.accent, '--m-hover': t.navHoverBg, '--m-border': t.border, '--m-muted': t.textMuted } as CSSProperties;
 
-  // embedded: только бургер + логотип, встраивается в строку заголовка страницы
   if (mobileEmbedded) {
     return (
       <div style={{
@@ -1584,16 +1544,19 @@ function MobileDrawerHeader(p: HeaderProps & { onPasswordChangeRequest?: () => v
       }}>
         <MobileMenuButton {...p} />
         <div style={{
+          position: 'relative',
           width: 28, height: 28, background: t.accent, borderRadius: 8,
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           fontSize: 14, color: t.accentText, fontWeight: 700,
           boxShadow: `0 0 14px ${t.accentGlow}`, flexShrink: 0,
-        }}>{logoSvg}</div>
+        }}>
+          {logoSvg}
+          {festiveHeader && <SantaHat size={26} />}
+        </div>
       </div>
     );
   }
 
-  // Обычный бар: высота ужата (было minHeight 56, padding 10px)
   return (
     <header style={{
       ...vars, display: 'flex', alignItems: 'center', gap: 10,
@@ -1607,11 +1570,15 @@ function MobileDrawerHeader(p: HeaderProps & { onPasswordChangeRequest?: () => v
     }}>
       <MobileMenuButton {...p} />
       <div style={{
+        position: 'relative',
         width: 28, height: 28, background: t.accent, borderRadius: 8,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         fontSize: 14, color: t.accentText, fontWeight: 700,
         boxShadow: `0 0 14px ${t.accentGlow}`, flexShrink: 0,
-      }}>{logoSvg}</div>
+      }}>
+        {logoSvg}
+        {festiveHeader && <SantaHat size={26} />}
+      </div>
       <div style={{
         fontWeight: 700, fontSize: 15, letterSpacing: '-0.01em',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -1623,18 +1590,12 @@ function MobileDrawerHeader(p: HeaderProps & { onPasswordChangeRequest?: () => v
           <MoscowTimeWidget t={t} size={15} />
         </span>
       )}
+      {festiveHeader && <Garland height={22} style={{ bottom: -12 }} />}
     </header>
   );
 }
 
 /* ───────────────────────── Header ───────────────────────── */
-
-/**
- * Шапка приложения: мобильный drawer на узком экране, горизонтальная или
- * вертикальная раскладка на десктопе. showNavigation=false убирает всю навигацию.
- * mobileEmbedded=true на мобильном рендерит только бургер + логотип.
- * Модалка смены пароля встраивается автоматически при передаче onPasswordChange.
- */
 export const Header = memo(function Header(props: HeaderProps) {
   useStyleTag('kbs-header-styles', HEADER_CSS);
   useStyleTag('kbs-mobile-header-css', MOBILE_CSS);
