@@ -1,56 +1,37 @@
-// AppContext.tsx - UI Kit
-// AppContext.tsx — единый контекст приложения: адаптивность + персистентные
-// настройки + авторизация + HTTP-клиент для useFetch + базовые стили + ACL.
+// AppContext.tsx — единый контекст приложения.
 //
-// ИЗМЕНЕНИЯ:
-//  • BoundPageLayoutProps включает 'allowFullscreen' и пробрасывает его в
-//    PageLayout: кнопка полноэкранного режима стала доступна сервисам,
-//    созданным через createAppModule (раньше проп существовал только у
-//    «сырого» PageLayout и был недостижим из модуля).
-//  • Опция refreshOn реализована: 'focus' и 'visibility' тихо сверяют сессию
-//    (GET endpoints.me) при возврате в окно/вкладку. Троттлинг 15 с, только
-//    для вошедшего пользователя — гости не получают поток 401.
-//    Если бэкенд сбросил сессию, interceptor обнулит user и guards уведут
-//    на страницу входа без ручного обновления страницы.
+// ИЗМЕНЕНИЯ (инфраструктура переехала из проектов в модуль):
+//  • feedback (идея 1): FeedbackProvider встроен в AppProvider и стоит ВНУТРИ
+//    ResponsiveLayer/UIProvider — тосты всегда выше модалок и в теме сервиса.
+//   _projects больше не оборачивают App вручную; старая обёртка безопасна
+//    (вложенный провайдер не плодит слои).
+//  • sessionTracking (идея 2): useSessionTracker вызывается слоем модуля.
+//    Опция boolean | { start/heartbeat/end/heartbeatMs/idleMs/endOnUnload }.
+//  • sso (идея 3): молчаливый авто-вход prompt=none с защитой от циклов,
+//    единый resolveTarget и готовый роут SsoCallbackRoute.
+//  • settingsStorage: 'server' (идея 4): настройки профиля гидратируются при
+//    входе и уходят патчем с дебаунсом; localStorage остаётся кэшем.
+//  • aclRegistry (идея 5): реестр ресурсов отправляется самим модулем
+//    (сигнатура, чанки, само-отключение при 404). onDiscoverResources сохранён.
+//  • storageSchemas (идея 7): версии и миграции ключей localStorage.
+//  • themeMeta (идея 9): адресная строка и favicon в палитре темы.
 //
-// Ранее:
-//  • BoundPageLayoutProps расширяется пропом 'mergeMobileHeader' и
-//    пробрасывает его в PageLayout: на мобильном при наличии блока
-//    «заголовок + Actions» полноценный Header скрывается, бургер + иконка
-//    сервиса встраиваются в строку заголовка.
-//  • isAdmin и AdminRoute удалены: «Администратор» — обычная роль из БД.
-//    Остался webAdmin (env-учётка) — он обходит любые проверки прав.
-//  • AclLayer прокидывает пользователя в AclProvider; onDiscoverResources
-//    отправляет обнаруженные ресурсы на сервер (реестр для редактора ролей).
-//  • BoundPageLayout объявляет пункты навигации ресурсами kind='header'.
-//  • AclRoute — guard по идентификатору ресурса.
-//
-// Смена пароля включена по умолчанию: BoundPageLayout прокидывает в Header
-// onPasswordChange = changePassword из useApp() — тот же клиент/эндпоинт, что
-// и у авторизации, и человекочитаемая ошибка сервера прямо в модалке.
-//
-// Управление:
-//   • выключить:  createAppModule<User>()({ ..., allowPasswordChange: false })
-//   • переопределить (свой эндпоинт / тост / логаут):
-//       headerProps: {
-//         onPasswordChange: async (oldPassword, newPassword) => {
-//           await axios.post('/api/auth/change-password', { oldPassword, newPassword });
-//           toast.success('Пароль изменён');
-//         },
-//       }
-//   • гостям пункт не показывается — меню пользователя есть только у вошедших.
-//
-// NOTE: цикл импорта AppContext ↔ PageLayout безопасен: с обеих сторон
-// используются только function declarations, вызываемые в render-time.
+// Ранее: refreshOn (фокус/видимость), права из БД на каждом запросе,
+// смена пароля в шапке, ACL-роуты, привязанный PageLayout с профилем.
 import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
   useSyncExternalStore, type ComponentType, type Dispatch, type ReactNode, type SetStateAction,
 } from 'react';
-import { Navigate, Outlet } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import axios, { AxiosError, type AxiosInstance } from 'axios';
 import { themes, type Theme, type ThemeName } from '../themes/theme';
-import { FetchClientContext } from '../hooks';
-import { useGlobalStyles } from '../styles/global';
+import { FetchClientContext, useHttpClient } from '../hooks';
+import { useSessionTracker } from '../utils';
+import { useGlobalStyles, setThemeMetaDefaults, type ThemeMetaOptions } from '../styles/global';
+import { registerStorageSchemas, type StorageSchema } from '../storage';
+import { useSettingsBridge } from '../settingsSync';
+import { FeedbackProvider, useToastSafe } from '../components/Feedback';
+import { SsoCallbackPage, useSsoProviders, safeReturnTo, type SsoUserLike } from '../sso';
 import type { LayoutMode } from '../components/Header';
 import { PageLayout, type PageLayoutProps, type FooterConfig } from '../components/PageLayout';
 import type { NavTab } from '../components/Nav';
@@ -81,23 +62,15 @@ export function useMediaQuery(query: string): boolean {
 
 /* ───────────────────────── Адаптивность ───────────────────────── */
 export interface ResponsiveConfig {
-  /** Верхняя граница мобильного диапазона, px. @default 640 */
   mobileBreakpoint?: number;
-  /** Верхняя граница планшетного диапазона, px. @default 1024 */
   tabletBreakpoint?: number;
-  /** Принудительный режим (Storybook / визуальные тесты). */
   forceMode?: 'mobile' | 'tablet' | 'desktop';
 }
 
 export interface ResponsiveValue {
   isMobile: boolean; isTablet: boolean; isDesktop: boolean;
   width: 'mobile' | 'tablet' | 'desktop';
-  /** Устройство с hover-указателем (мышь/trackpad). */
-  hasHover: boolean;
-  /** Основной указатель — touch. */
-  isTouch: boolean;
-  /** Пользователь предпочитает reduced motion. */
-  prefersReducedMotion: boolean;
+  hasHover: boolean; isTouch: boolean; prefersReducedMotion: boolean;
 }
 
 const DESKTOP_DEFAULT: ResponsiveValue = {
@@ -142,10 +115,7 @@ function ResponsiveLayer({
 
 export interface AppProviderProps extends ResponsiveConfig { children: ReactNode; }
 
-/**
- * Базовый провайдер UI Kit: адаптивность + базовые стили.
- * Модуль из createAppModule включает то же самое — двойной провайдер не нужен.
- */
+/** Базовый провайдер UI Kit: адаптивность + базовые стили. */
 export function AppProvider({ children, ...cfg }: AppProviderProps) {
   useGlobalStyles();
   return <ResponsiveLayer {...cfg}>{children}</ResponsiveLayer>;
@@ -165,11 +135,9 @@ export type SettingSetters<S extends SettingsSchema> = {
   [K in keyof S as `set${Capitalize<string & K>}`]: (value: S[K]['default']) => void;
 };
 
-/** Описывает настройку схемы: значение по умолчанию + опциональная валидация. */
 export const setting = <T,>(defaultValue: T, validate?: (v: unknown) => boolean): SettingDef<T> =>
   ({ default: defaultValue, validate });
 
-/** Валидатор «одно из перечисленных строковых значений». */
 export const oneOf = <T extends string>(...values: readonly T[]) =>
   (v: unknown): v is T => values.includes(v as T);
 
@@ -182,7 +150,6 @@ export interface UsePersistentStateOptions<T> {
   validate?: (v: unknown) => boolean;
   parse?: (raw: string) => T;
   serialize?: (v: T) => string;
-  /** Синхронизировать между вкладками через storage-событие. @default true */
   syncTabs?: boolean;
 }
 
@@ -225,12 +192,9 @@ export function usePersistentState<T>(
 /* ───────────────────────── Типы модуля ───────────────────────── */
 export interface BaseUser {
   userId: number; username: string; name: string; surname: string;
-  /** Env-учётка: обходит любые проверки прав. */
   webAdmin?: boolean;
   allowedTabs?: string[] | null;
-  /** Названия назначенных ролей (для отображения). */
   roles?: string[];
-  /** Объединённые права ролей: списки view / edit. */
   acl?: AclGrants | null;
 }
 
@@ -260,6 +224,38 @@ export interface ProfileModalProps<TUser> {
 
 export interface BaseUIStateFull extends BaseUIState {}
 
+/**_where хранятся настройки интерфейса. */
+export type SettingsStorageMode = 'local' | 'server';
+
+/** Статистика сессий: слой модуля вместо ручного useSessionTracker в App. */
+export interface SessionTrackingOptions {
+  enabled?: boolean;
+  start?: string; heartbeat?: string; end?: string;
+  heartbeatMs?: number; idleMs?: number; endOnUnload?: boolean;
+}
+
+/** Авто-обнаружение ресурсов ACL: отправка реестра на сервер. */
+export interface AclRegistryOptions {
+  /** @default '/api/acl/resources' */
+  endpoint?: string;
+  /** Ресурсов в одном запросе. @default 200 */
+  maxBatch?: number;
+}
+
+/** Вход через внешнего провайдера на уровне модуля. */
+export interface SsoModuleOptions {
+  /** Молчаливая попытка входа (prompt=none) для гостя. @default false */
+  autoLogin?: boolean;
+  /** Пути, где авто-вход не запускается. @default ['/login','/auth/callback'] */
+  skipPaths?: readonly string[];
+  /** Куда вести после входа. */
+  resolveTarget?: (user: SsoUserLike | null) => string;
+  /** @default '/api/auth/providers' */
+  providersUrl?: string;
+  /** Предпочтительный провайдер. @default 'keycloak' */
+  providerId?: string;
+}
+
 export interface AppModuleOptions<TUser extends BaseUser, S extends SettingsSchema> {
   siteName: string;
   logo?: ReactNode;
@@ -269,35 +265,12 @@ export interface AppModuleOptions<TUser extends BaseUser, S extends SettingsSche
   footer?: FooterConfig | false;
   headerProps?: PageLayoutProps<TUser>['headerProps'];
   profile?: { canSee?: (user: TUser | null) => boolean; Modal: ComponentType<ProfileModalProps<TUser>> };
-  /**
-   * Кому показывать навигацию (пункты меню, бургер, мобильный drawer).
-   * false — шапка остаётся (логотип, тема, время, профиль), но перейти
-   * на другую страницу из интерфейса нельзя. @default () => true
-   */
   showNavigation?: (user: TUser | null) => boolean;
-  /**
-   * Пункт «Сменить пароль» в меню пользователя. Использует changePassword
-   * модуля (эндпоинт endpoints.changePassword) и встроенную модалку Header.
-   * Переопределяется через headerProps.onPasswordChange. @default true
-   */
   allowPasswordChange?: boolean;
-  /**
-   * Приёмник обнаруженных ресурсов (кнопки, поля, вкладки, корни справочника).
-   * Вызывается батчем раз в секунду — проект отправляет их на сервер,
-   * откуда их забирает редактор ролей.
-   */
+  /** Свой приёмник ресурсов (перекрывает встроенный aclRegistry). */
   onDiscoverResources?: (resources: AclResource[]) => void;
-  /** HTTP-клиент модуля: auth И useFetch внутри AppProvider. @default axios */
   axiosInstance?: AxiosInstance;
   endpoints?: Partial<AuthEndpoints>;
-  /**
-   * Когда тихо сверять сессию (GET endpoints.me) без спиннера:
-   *  • 'focus'      — окно получило фокус;
-   *  • 'visibility' — вкладка снова стала видимой.
-   * Троттлинг 15 с; только для вошедшего пользователя. Если сессия сброшена
-   * на сервере, interceptor обнулит user и guards уведут на страницу входа.
-   * @default []
-   */
   refreshOn?: ReadonlyArray<'focus' | 'visibility'>;
   messages?: Partial<typeof DEFAULT_MESSAGES>;
   settings?: S;
@@ -309,12 +282,30 @@ export interface AppModuleOptions<TUser extends BaseUser, S extends SettingsSche
   loginPath?: string;
   homePath?: string;
   noAccess?: ReactNode;
+
+  /** Тосты и confirm внутри модуля. @default true */
+  feedback?: boolean;
+  /** Статистика сессий. true — эндпоинты по умолчанию. @default false */
+  sessionTracking?: boolean | SessionTrackingOptions;
+  /** Реестр ресурсов ACL. false — выключить. @default true (само-отключается при 404) */
+  aclRegistry?: boolean | AclRegistryOptions;
+  /** Вход через провайдера: авто-вход, цель после входа, роут колбэка. */
+  sso?: SsoModuleOptions;
+  /** 'server' — настройки профиля едут за человеком. @default 'local' */
+  settingsStorage?: SettingsStorageMode;
+  /** @default '/api/me/settings' */
+  settingsEndpoint?: string;
+  /** Дебаунс записи настроек, мс. @default 900 */
+  settingsDebounceMs?: number;
+  /** Версии и миграции ключей localStorage ( storage.ts ). */
+  storageSchemas?: Record<string, StorageSchema>;
+  /** Адресная строка и favicon в палитре темы. false — не трогать. */
+  themeMeta?: ThemeMetaOptions | false;
 }
 
 export type AppContextType<TUser extends BaseUser, S extends SettingsSchema> =
   AuthContextType<TUser> & BaseUIState & SettingValues<S> & SettingSetters<S>;
 
-/** Пропсы провайдера, созданного createAppModule. */
 export interface ModuleProviderProps {
   children: ReactNode;
   storagePrefix?: string;
@@ -326,11 +317,6 @@ export interface ModuleProviderProps {
   endpoints?: Partial<AuthEndpoints>;
 }
 
-/**
- * Пропсы привязанного PageLayout.
- * allowFullscreen доступен сервисам: кнопка полноэкранного режима рядом
- * с заголовком страницы (рендерится, когда есть title или actions).
- */
 export type BoundPageLayoutProps = Pick<
   PageLayoutProps,
   'title' | 'actions' | 'children' | 'padding' | 'paddingBottom' | 'mergeMobileHeader' | 'allowFullscreen'
@@ -348,16 +334,50 @@ const DEFAULT_MESSAGES = {
   changePasswordFailed: 'Не удалось сменить пароль',
 };
 
-/** Минимальный интервал между фоновыми сверками сессии, мс. */
 const SESSION_RECHECK_MIN_MS = 15_000;
+
+/* ───────────────────────── Реестр ресурсов (идея 5) ───────────────────────── */
+/**
+ * Отправка обнаруженных ресурсов: сигнатура против повторов, чанки под
+ * лимит сервера, само-отключение при отсутствии эндпоинта. Гость не шлёт.
+ */
+function useRegistrySender(
+  cfg: AclRegistryOptions | null,
+  custom: ((resources: AclResource[]) => void) | undefined,
+  enabled: boolean,
+): (resources: AclResource[]) => void {
+  const http = useHttpClient();
+  const signatureRef = useRef('');
+  const deadRef = useRef(false);
+  const customRef = useRef(custom); customRef.current = custom;
+
+  return useCallback((resources: AclResource[]) => {
+    if (customRef.current) { customRef.current(resources); return; }
+    if (!cfg || !enabled || deadRef.current || !resources.length) return;
+    const signature = resources.map((r) => `${r.kind}:${r.id}:${r.label}`).join('|');
+    if (signature === signatureRef.current) return;
+    signatureRef.current = signature;
+
+    const max = Math.max(1, cfg.maxBatch ?? 200);
+    const endpoint = cfg.endpoint ?? '/api/acl/resources';
+    for (let i = 0; i < resources.length; i += max) {
+      const chunk = resources.slice(i, i + max);
+      void http.post(endpoint, { resources: chunk }).catch((e: any) => {
+        const st = e?.response?.status;
+        if (st === 404 || st === 405 || st === 501) deadRef.current = true;
+        else signatureRef.current = '';   // временный сбой — повторим
+      });
+    }
+  }, [http, cfg, enabled]);
+}
 
 /* ───────────────────────── Фабрика модуля ───────────────────────── */
 /**
- * Создаёт модуль приложения: AppProvider (auth + ACL + UI + настройки +
- * адаптивность + HTTP-клиент + базовые стили), хуки useApp/useAuth/useUI,
- * привязанный PageLayout (с профилем и сменой пароля) и route-guards.
+ * Создаёт модуль приложения: авторизация, ACL, UI-настройки (локальные или
+ * серверные), адаптивность, HTTP-клиент, тосты/confirm, статистика сессий,
+ * SSO-слой, привязанный PageLayout и route-guards.
  *
- *   createAppModule<User>()({ siteName, tabs, axiosInstance, settings: {...} })
+ *   createAppModule<User>()({ siteName, tabs, feedback: true, sessionTracking: true })
  */
 export function createAppModule<TUser extends BaseUser = BaseUser>() {
   return function buildAppModule<S extends SettingsSchema = {}>(options: AppModuleOptions<TUser, S>) {
@@ -369,12 +389,31 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       defaultTheme: defTheme = 'light', defaultLayout: defLayout = 'horizontal',
       defaultPerPage: defPerPage = 50, mobileBreakpoint = 640,
       loginPath = '/login', homePath = '/', noAccess,
+      feedback = true, sessionTracking = false, aclRegistry = true, sso,
+      settingsStorage = 'local', settingsEndpoint = '/api/me/settings', settingsDebounceMs = 900,
+      storageSchemas, themeMeta,
     } = options;
 
     const msg = { ...DEFAULT_MESSAGES, ...messages };
     const settingsEntries = Object.entries(settings ?? {}) as [string, SettingDef<any>][];
+    const settingsMap: Record<string, SettingDef<any>> = Object.fromEntries(settingsEntries);
     const refreshOnFocus = refreshOn.includes('focus');
     const refreshOnVisibility = refreshOn.includes('visibility');
+
+    // Инфраструктурные опции нормализуются один раз — стабильные ссылки для хуков.
+    const sessionCfg: SessionTrackingOptions | null =
+      sessionTracking === true ? {} : sessionTracking === false ? null : (sessionTracking ?? null);
+    const registryCfg: AclRegistryOptions | null =
+      aclRegistry === false ? null : aclRegistry === true ? {} : (aclRegistry ?? {});
+    const ssoCfg: SsoModuleOptions = sso ?? {};
+    const ssoSkip = ssoCfg.skipPaths ?? ['/login', '/auth/callback'];
+
+    registerStorageSchemas(storageSchemas);
+    setThemeMetaDefaults(themeMeta === false ? null : {
+      favicon: true,
+      mark: (siteName.trim().charAt(0) || '◈').toUpperCase(),
+      ...(themeMeta ?? {}),
+    });
 
     const AuthContext = createContext<AuthContextType<TUser> | undefined>(undefined);
     const UIContext = createContext<(BaseUIState & SettingValues<S> & SettingSetters<S>) | undefined>(undefined);
@@ -383,14 +422,10 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     const AuthProvider = ({ children, axiosInstance = defaultAxios, endpoints: override }: ModuleProviderProps) => {
       const endpoints = useMemo<AuthEndpoints>(
         () => ({ ...DEFAULT_ENDPOINTS, ...defaultEndpoints, ...override }), [override]);
-
       const [user, setUser] = useState<TUser | null>(null);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState<string | null>(null);
-
-      // Актуальный пользователь без пересборки подписок на focus/visibility.
-      const userRef = useRef<TUser | null>(null);
-      userRef.current = user;
+      const userRef = useRef<TUser | null>(null); userRef.current = user;
       const lastRecheckRef = useRef(0);
 
       const fetchUser = useCallback(async (silent = false) => {
@@ -407,10 +442,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         }
       }, [axiosInstance, endpoints.me]);
 
-      useEffect(() => {
-        lastRecheckRef.current = Date.now();
-        void fetchUser();
-      }, [fetchUser]);
+      useEffect(() => { lastRecheckRef.current = Date.now(); void fetchUser(); }, [fetchUser]);
 
       useEffect(() => {
         const id = axiosInstance.interceptors.response.use(
@@ -419,12 +451,9 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         return () => { axiosInstance.interceptors.response.eject(id); };
       }, [axiosInstance]);
 
-      /* ── refreshOn: фоновая сверка сессии при возврате в окно/вкладку ── */
       useEffect(() => {
         if ((!refreshOnFocus && !refreshOnVisibility) || typeof window === 'undefined') return;
-
         const recheck = () => {
-          // Гостя не дёргаем: /me вернёт 401 и создаст лишний шум.
           if (!userRef.current) return;
           if (document.visibilityState !== 'visible') return;
           const now = Date.now();
@@ -432,10 +461,8 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           lastRecheckRef.current = now;
           void fetchUser(true);
         };
-
         const onFocus = () => recheck();
         const onVisibility = () => { if (document.visibilityState === 'visible') recheck(); };
-
         if (refreshOnFocus) window.addEventListener('focus', onFocus);
         if (refreshOnVisibility) document.addEventListener('visibilitychange', onVisibility);
         return () => {
@@ -488,38 +515,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
     };
 
-    /* ── UI + настройки ── */
-    const UIProvider = ({
-      children, storagePrefix = defaultPrefix, defaultTheme = defTheme,
-      defaultLayout = defLayout, defaultPerPage = defPerPage, settingDefaults,
-    }: ModuleProviderProps) => {
-      const [theme, setTheme] = usePersistentState<ThemeName>(`${storagePrefix}-theme`, defaultTheme,
-        { validate: (v) => typeof v === 'string' && Object.prototype.hasOwnProperty.call(themes, v) });
-      const [layout, setLayout] = usePersistentState<LayoutMode>(`${storagePrefix}-layout`, defaultLayout,
-        { validate: oneOf('horizontal', 'vertical') });
-      const [perPage, setPerPage] = usePersistentState<number>(`${storagePrefix}-per-page`, defaultPerPage,
-        { validate: (v) => typeof v === 'number' && Number.isInteger(v) && v > 0 });
-
-      const extraValues: Record<string, unknown> = {};
-      const extraSetters: Record<string, unknown> = {};
-
-      // Схема фиксирована при создании модуля → порядок хуков стабилен.
-      for (const [key, def] of settingsEntries) {
-        // eslint-disable-next-line react-hooks/rules-of-hooks
-        const [v, setV] = usePersistentState(`${storagePrefix}-${kebab(key)}`, settingDefaults?.[key] ?? def.default,
-          { validate: def.validate, parse: def.parse, serialize: def.serialize });
-        extraValues[key] = v;
-        extraSetters[setterName(key)] = setV;
-      }
-
-      const value = useMemo(
-        () => ({ theme, layout, perPage, setTheme, setLayout, setPerPage, ...extraValues, ...extraSetters }),
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-        [theme, layout, perPage, ...Object.values(extraValues)]);
-
-      return <UIContext.Provider value={value as BaseUIState & SettingValues<S> & SettingSetters<S>}>{children}</UIContext.Provider>;
-    };
-
     const useAuth = (): AuthContextType<TUser> => {
       const ctx = useContext(AuthContext);
       if (!ctx) throw new Error('useAuth must be used within AppProvider');
@@ -532,6 +527,80 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       return ctx;
     };
 
+    /* ── UI + настройки (локальные или серверные) ── */
+    const validateSetting = (key: string, v: unknown): boolean => {
+      if (key === 'theme') return typeof v === 'string' && Object.prototype.hasOwnProperty.call(themes, v);
+      if (key === 'layout') return v === 'horizontal' || v === 'vertical';
+      if (key === 'perPage') return typeof v === 'number' && Number.isInteger(v) && v > 0;
+      const def = settingsMap[key];
+      return def?.validate ? def.validate(v) : true;
+    };
+
+    const UIProvider = ({
+      children, storagePrefix = defaultPrefix, defaultTheme = defTheme,
+      defaultLayout = defLayout, defaultPerPage = defPerPage, settingDefaults,
+      axiosInstance = defaultAxios,
+    }: ModuleProviderProps) => {
+      const { user } = useAuth();
+      const [theme, setTheme] = usePersistentState<ThemeName>(`${storagePrefix}-theme`, defaultTheme,
+        { validate: (v) => validateSetting('theme', v) });
+      const [layout, setLayout] = usePersistentState<LayoutMode>(`${storagePrefix}-layout`, defaultLayout,
+        { validate: (v) => validateSetting('layout', v) });
+      const [perPage, setPerPage] = usePersistentState<number>(`${storagePrefix}-per-page`, defaultPerPage,
+        { validate: (v) => validateSetting('perPage', v) });
+
+      const extraValues: Record<string, unknown> = {};
+      const extraSetters: Record<string, unknown> = {};
+      const rawSetters: Record<string, (v: any) => void> = {};
+      // Схема фиксирована при создании модуля → порядок хуков стабилен.
+      for (const [key, def] of settingsEntries) {
+        // eslint-disable-next-line react-hooks/rules-of-hooks
+        const [v, setV] = usePersistentState(`${storagePrefix}-${kebab(key)}`, settingDefaults?.[key] ?? def.default,
+          { validate: def.validate, parse: def.parse, serialize: def.serialize });
+        extraValues[key] = v;
+        extraSetters[setterName(key)] = setV;
+        rawSetters[key] = setV as (v: any) => void;
+      }
+
+      const values = useMemo(
+        () => ({ theme, layout, perPage, ...extraValues }),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [theme, layout, perPage, ...Object.values(extraValues)]);
+
+      const setterMap = useMemo<Record<string, (v: any) => void>>(
+        () => ({ theme: setTheme as any, layout: setLayout as any, perPage: setPerPage as any, ...rawSetters }),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [theme, layout, perPage, ...Object.values(extraValues)]);
+      const setterMapRef = useRef(setterMap); setterMapRef.current = setterMap;
+
+      const applyPatch = useCallback((patch: Record<string, unknown>) => {
+        for (const [k, v] of Object.entries(patch)) {
+          const set = setterMapRef.current[k];
+          if (set && validateSetting(k, v)) set(v);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+
+      // Настройки профиля: гидратация при входе, запись патчем с дебаунсом.
+      useSettingsBridge({
+        enabled: settingsStorage === 'server' && !!user,
+        client: axiosInstance,
+        endpoint: settingsEndpoint,
+        debounceMs: settingsDebounceMs,
+        userKey: user?.userId ?? null,
+        values,
+        apply: applyPatch,
+        validate: validateSetting,
+      });
+
+      const value = useMemo(
+        () => ({ ...values, setTheme, setLayout, setPerPage, ...extraSetters }),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [values]);
+
+      return <UIContext.Provider value={value as BaseUIState & SettingValues<S> & SettingSetters<S>}>{children}</UIContext.Provider>;
+    };
+
     /** Auth + UI + настройки одним объектом (мемоизирован). */
     const useApp = (): AppContextType<TUser, S> => {
       const auth = useAuth();
@@ -539,10 +608,72 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       return useMemo(() => ({ ...auth, ...ui }) as AppContextType<TUser, S>, [auth, ui]);
     };
 
-    /* ── ACL ── */
+    /* ── ACL + реестр ресурсов ── */
     const AclLayer = ({ children }: { children: ReactNode }) => {
       const { user } = useAuth();
-      return <AclProvider user={user} onDiscover={onDiscoverResources}>{children}</AclProvider>;
+      const send = useRegistrySender(registryCfg, onDiscoverResources, !!user);
+      return <AclProvider user={user} onDiscover={send}>{children}</AclProvider>;
+    };
+
+    /* ── Тосты и confirm в теме сервиса (идея 1) ── */
+    const FeedbackLayer = ({ children }: { children: ReactNode }) => {
+      const { theme } = useUI();
+      if (!feedback) return <>{children}</>;
+      return <FeedbackProvider theme={themes[theme]}>{children}</FeedbackProvider>;
+    };
+
+    /* ── Статистика сессий (идея 2) ── */
+    const SessionLayer = ({ children }: { children: ReactNode }) => {
+      const { user } = useAuth();
+      useSessionTracker(user?.userId ?? null, {
+        enabled: !!sessionCfg && sessionCfg.enabled !== false,
+        startUrl: sessionCfg?.start,
+        heartbeatUrl: sessionCfg?.heartbeat,
+        endUrl: sessionCfg?.end,
+        heartbeatMs: sessionCfg?.heartbeatMs,
+        idleMs: sessionCfg?.idleMs,
+        endOnUnload: sessionCfg?.endOnUnload,
+      });
+      return <>{children}</>;
+    };
+
+    /* ── Молчаливый вход через провайдера (идея 3) ── */
+    const SsoLayer = ({ children }: { children: ReactNode }) => {
+      const { user, loading } = useAuth();
+      const location = useLocation();
+      const auto = !!ssoCfg.autoLogin;
+      const { providers } = useSsoProviders(ssoCfg.providersUrl ?? '/api/auth/providers', { skip: !auto });
+      const triedRef = useRef(false);
+      const guardKey = `${defaultPrefix}-sso-silent`;
+
+      // Успешный вход снимает метку попытки: следующий гость в этой вкладке
+      // (после logout) снова получит тихую сверку.
+      useEffect(() => {
+        if (!user) return;
+        triedRef.current = false;
+        try { window.sessionStorage.removeItem(guardKey); } catch { /* ignore */ }
+      }, [user, guardKey]);
+
+      useEffect(() => {
+        if (!auto || loading || user || triedRef.current) return;
+        if (typeof window === 'undefined') return;
+        if (ssoSkip.includes(location.pathname)) return;
+        if (!providers.length) return;
+        try { if (window.sessionStorage.getItem(guardKey) === '1') return; } catch { /* ignore */ }
+        const provider = providers.find((p) => p.id === (ssoCfg.providerId ?? 'keycloak')) ?? providers[0];
+        if (!provider) return;
+
+        triedRef.current = true;
+        try { window.sessionStorage.setItem(guardKey, '1'); } catch { /* ignore */ }
+        const url = new URL(provider.loginUrl, window.location.origin);
+        url.searchParams.set('prompt', 'none');
+        url.searchParams.set('silent', '1');
+        url.searchParams.set('returnTo', safeReturnTo(location.pathname + location.search));
+        window.location.assign(url.toString());
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [auto, loading, user, providers, location.pathname, location.search]);
+
+      return <>{children}</>;
     };
 
     const AppProvider = (props: ModuleProviderProps) => {
@@ -552,7 +683,13 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           <AuthProvider {...props}>
             <AclLayer>
               <UIProvider {...props}>
-                <ResponsiveLayer mobileBreakpoint={mobileBreakpoint}>{props.children}</ResponsiveLayer>
+                <ResponsiveLayer mobileBreakpoint={mobileBreakpoint}>
+                  <FeedbackLayer>
+                    <SessionLayer>
+                      <SsoLayer>{props.children}</SsoLayer>
+                    </SessionLayer>
+                  </FeedbackLayer>
+                </ResponsiveLayer>
               </UIProvider>
             </AclLayer>
           </AuthProvider>
@@ -574,7 +711,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       return <>{children ?? <Outlet />}</>;
     };
 
-    /** Guard по ресурсу: гость → login, нет права → home. */
     const AclRoute = ({ id, children, redirectTo = loginPath, forbiddenRedirectTo = homePath }:
       { id: string; children?: ReactNode; redirectTo?: string; forbiddenRedirectTo?: string }) => {
       const { user, loading } = useAuth();
@@ -602,6 +738,31 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       return <>{noAccessNode}</>;
     };
 
+    /* ── Готовый роут возврата от провайдера (идея 3) ── */
+    const SsoCallbackRoute = ({
+      onSuccess, resolveTarget, label = 'Завершаем вход…',
+    }: {
+      onSuccess?: (user: SsoUserLike | null) => void;
+      resolveTarget?: (user: SsoUserLike | null) => string;
+      label?: string;
+    } = {}) => {
+      const { theme, refreshUser } = useApp();
+      const toast = useToastSafe();
+      return (
+        <SsoCallbackPage
+          theme={themes[theme]}
+          onRefresh={refreshUser}
+          resolveTarget={resolveTarget ?? ssoCfg.resolveTarget}
+          loginPath={loginPath}
+          label={label}
+          onSuccess={(u) => {
+            if (onSuccess) { onSuccess(u); return; }
+            toast?.success(`Добро пожаловать, ${u?.name || u?.username || ''}`);
+          }}
+        />
+      );
+    };
+
     /* ── Привязанный PageLayout ── */
     const BoundPageLayout = ({
       title, actions, children, padding, paddingBottom, mergeMobileHeader, allowFullscreen,
@@ -612,7 +773,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
       const ProfileModal = profile?.Modal;
       const showNavigation = showNavigationFor?.(user) ?? true;
 
-      // Пункты навигации объявляют себя ресурсами kind='header'.
       useEffect(() => {
         for (const tab of tabs) {
           if (tab.acl) registerResource({ id: tab.acl, kind: 'header', label: tab.label });
@@ -622,10 +782,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
         }
       }, []);
 
-      // Смена пароля: клиент, эндпоинт и текст ошибки — из auth-слоя модуля.
-      // После успеха тихо сверяем сессию: если бэкенд её сбросил при смене
-      // пароля, interceptor обнулит user и guards уведут на страницу входа.
-      // headerProps идёт последним — потребитель может переопределить обработчик.
       const mergedHeaderProps = useMemo(() => ({
         onPasswordChange: allowPasswordChange
           ? async (oldPassword: string, newPassword: string) => {
@@ -634,7 +790,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           }
           : undefined,
         ...(headerProps ?? {}),
-      }), [allowPasswordChange, changePassword, refreshUser]);
+      }), [changePassword, refreshUser]);
 
       return (
         <>
@@ -652,7 +808,6 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
           >
             {children}
           </PageLayout>
-
           {canSeeProfile && ProfileModal && (
             <ProfileModal theme={themes[theme]} isOpen={profileOpen} onClose={() => setProfileOpen(false)} user={user} />
           )}
@@ -663,6 +818,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     return {
       AppProvider, useApp, useAuth, useUI,
       PageLayout: BoundPageLayout,
+      SsoCallbackRoute,
       ProtectedRoute, AclRoute, WebAdminRoute, TabGuard,
     };
   };

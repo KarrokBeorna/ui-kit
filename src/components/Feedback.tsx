@@ -1,16 +1,25 @@
-// Feedback.tsx - UI Kit
+// Feedback.tsx — UI Kit
 // Feedback.tsx — тосты и confirm-диалог вместо alert()/window.confirm().
-// Оборачивается один раз в корне приложения: <FeedbackProvider theme={t}>…</FeedbackProvider>.
 //
-// ИЗМЕНЕНИЯ:
-//  • confirm() выстраивается в очередь FIFO: повторный вызов больше не
-//    подменяет состояние и не теряет resolve предыдущего — каждый ожидающий
+// ИЗМЕНЕНИЯ (инфраструктура переехала в createAppModule):
+//  • Повторное вложение провайдера БЕЗОПАСНО: если FeedbackProvider уже есть
+//    выше (проект ещё оборачивает App вручную), второй не создаёт второй слой
+//    уведомлений и не перехватывает глобальный обработчик ошибок — работает
+//    верхний. Проверка контекста вынесена в обёртку, все хуки живут во
+//    внутреннем FeedbackRuntime, поэтому порядок хуков не нарушается.
+//  • Добавлен useToastSafe(): null вместо исключения, если провайдера нет.
+//    Нужен инфраструктурным слоям библиотеки (SSO-колбэк модуля), которые
+//    обязаны работать и при feedback: false.
+//
+// Ранее:
+//  • confirm() выстраивается в очередь FIFO: повторный вызов не подменяет
+//    состояние и не теряет resolve предыдущего — каждый ожидающий
 //    `await confirm(...)` получает свой ответ. При размонтировании провайдера
 //    незавершённые запросы резолвятся в false (никто не зависает навсегда).
 //  • Семантические иконки: info — «i» в круге, warning/danger — треугольник
-//    с «!», error — круг с крестом, success — галочка (вместо воронки/лупы).
+//    с «!», error — круг с крестом, success — галочка.
 //  • Провайдер регистрирует глобальный обработчик ошибок useFetch
-//    (setFetchErrorHandler):失败 загрузки видны тостом без правок страниц.
+//    (setFetchErrorHandler): сбой загрузки виден тостом без правок страниц.
 //    Одинаковые сообщения дедуплицируются в окне 3 с — 12 справочников
 //    одного фильтра не превращаются в 12 тостов.
 //  • Слой тостов поднят выше модалок (zIndex 2000) — уведомление не
@@ -23,7 +32,7 @@ import { useResponsive } from '../context/AppContext';
 import { setFetchErrorHandler } from '../hooks';
 import Modal from './Modal';
 import Button from './Button';
-import { IcoCheck, IcoX } from './icons';
+import { IcoX } from './icons';
 
 type ToastKind = 'success' | 'error' | 'info' | 'warning';
 
@@ -106,8 +115,18 @@ const SuccessGlyph = ({ s = 14 }: { s?: number }) => (
   </svg>
 );
 
-/** Провайдер тостов и confirm-диалога. Требует тему оформления. */
-export function FeedbackProvider({ theme: t, children }: { theme: Theme; children: ReactNode }) {
+/**
+ * Провайдер тостов и confirm-диалога.
+ * createAppModule ставит его сам (в теме сервиса, внутри ResponsiveLayer).
+ * Повторная обёртка в проекте допустима и ничего не ломает.
+ */
+export function FeedbackProvider(props: { theme: Theme; children: ReactNode }) {
+  const existing = useContext(FeedbackCtx);
+  if (existing) return <>{props.children}</>;
+  return <FeedbackRuntime {...props} />;
+}
+
+function FeedbackRuntime({ theme: t, children }: { theme: Theme; children: ReactNode }) {
   const { isMobile } = useResponsive();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timers = useRef(new Map<number, number>());
@@ -151,7 +170,7 @@ export function FeedbackProvider({ theme: t, children }: { theme: Theme; childre
     warning: (m, o) => show('warning', m, o),
   }), [show]);
 
-  /* ── Ошибки useFetchsurface автоматически, с дедупликацией ── */
+  /* ── Ошибки useFetch/useMutation автоматически, с дедупликацией ── */
   const lastFetchErrorRef = useRef(new Map<string, number>());
   useEffect(() => setFetchErrorHandler((message) => {
     const now = Date.now();
@@ -204,7 +223,6 @@ export function FeedbackProvider({ theme: t, children }: { theme: Theme; childre
   return (
     <FeedbackCtx.Provider value={value}>
       {children}
-
       <div role="region" aria-label="Уведомления" aria-live="polite" style={{
         position: 'fixed', zIndex: TOAST_Z, right: 16, left: isMobile ? 16 : 'auto',
         bottom: `calc(${isMobile ? 76 : 16}px + env(safe-area-inset-bottom, 0px))`,
@@ -230,7 +248,6 @@ export function FeedbackProvider({ theme: t, children }: { theme: Theme; childre
           </div>
         ))}
       </div>
-
       <Modal
         theme={t} isOpen={!!confirmHead}
         onClose={() => closeConfirm(false)} onOk={() => closeConfirm(true)}
@@ -248,6 +265,15 @@ export function useToast(): ToastApi {
   const ctx = useContext(FeedbackCtx);
   if (!ctx) throw new Error('useToast must be used within FeedbackProvider');
   return ctx.toast;
+}
+
+/**
+ * Тосты без обязательного провайдера: null, если уведомлений в приложении нет.
+ * Для инфраструктурных слоёв библиотеки (SSO-колбэк модуля), которые обязаны
+ * работать и при feedback: false.
+ */
+export function useToastSafe(): ToastApi | null {
+  return useContext(FeedbackCtx)?.toast ?? null;
 }
 
 /** Диалог подтверждения: `if (!(await confirm({ message, danger: true }))) return;`. */

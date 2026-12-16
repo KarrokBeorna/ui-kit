@@ -1,17 +1,30 @@
+// index.ts — UI Kit
 // index.ts — публичный API UI Kit.
 //
-// ИЗМЕНЕНИЯ (оформление):
-//  • ./decor: useDecor — глобальные переключатели «гирлянда + шапка» и
-//    «анимированный фон» (localStorage, синхронизация вкладок, без провайдера).
-//  • ./components/festive: SantaHat, Garland, PaletteGlyph.
-//  • ./components/ThemeBackground: фон-сцена по теме (снег / звёзды /
-//    неоновые круги / кибер-сетка / листопад / море и пляж) + BACKGROUND_SCENE_LABELS.
-//  • ./components/ThemePickerModal: модалка выбора темы с переключателями
-//    украшений. PageLayout и AuthPage открывают её кнопкой-палитрой;
-//    Header получил проп onThemeSettingsClick.
+// ИЗМЕНЕНИЯ (инфраструктура в модуле + оформление):
+//  • ./context/AppContext: createAppModule получил feedback, sessionTracking,
+//    aclRegistry, sso, settingsStorage/settingsEndpoint/settingsDebounceMs,
+//    storageSchemas, themeMeta и готовый роут SsoCallbackRoute. Типы опций
+//    экспортированы (SettingsStorageMode / SessionTrackingOptions /
+//    AclRegistryOptions / SsoModuleOptions).
+//  • ./settingsSync: useSettingsBridge — гидратация настроек профиля при входе
+//    и дебаунс-запись изменений (GET/PUT /api/me/settings).
+//  • ./storage: версионирование и миграции ключей (registerStorageSchema /
+//    registerStorageSchemas / storageSchemaFor / removeStoredKey + StorageSchema).
+//  • ./tableGlass: useTableGlass / glassSolid — «стеклянная» палитра таблицы,
+//    чтобы сервисные панели совпадали с ней по прозрачности.
+//  • ./styles/global: setThemeMetaDefaults + ThemeMetaOptions — адресная строка
+//    мобильного браузера и favicon в палитре активной темы.
+//  • ./components/Feedback: useToastSafe (тосты без обязательного провайдера);
+//    повторное вложение FeedbackProvider больше не плодит слои уведомлений.
+//  • ./decor + ./components/festive + ThemeBackground + ThemePickerModal:
+//    новогодняя гирлянда и шапка Деда Мороза, анимированный фон по теме
+//    (снег/звёзды и планеты/неон и эквалайзер/кибер-город/листопад и лес/пляж),
+//    прозрачность таблиц и единая модалка «Оформление и тема».
 //
 // Ранее: SSO (useSsoProviders / SsoButtons / SsoCallbackPage), Excel-выделение
-// таблиц, usePersistentFilters, excel-хелперы, темы forest/beach, useMutation.
+// таблиц, usePersistentFilters, excel-хелперы, темы forest/beach, хелперы цвета,
+// ключи хранилища, useMutation. Базовые стили инжектятся провайдерами.
 
 /* Поля */
 export { default as CustomInput } from './components/CustomInput';
@@ -79,7 +92,7 @@ export { AuthPage } from './components/AuthPage';
 export type { AuthPageProps } from './components/AuthPage';
 
 /* Оформление: настройки, украшения, анимированный фон, модалка темы */
-export { useDecor } from './decor';
+export { useDecor, TABLE_TRANSPARENCY_MAX } from './decor';
 export type { DecorState, DecorApi } from './decor';
 export { SantaHat, Garland, PaletteGlyph } from './components/festive';
 export type { SantaHatProps, GarlandProps } from './components/festive';
@@ -87,6 +100,7 @@ export { default as ThemeBackground, BACKGROUND_SCENE_LABELS } from './component
 export type { ThemeBackgroundProps } from './components/ThemeBackground';
 export { default as ThemePickerModal } from './components/ThemePickerModal';
 export type { ThemePickerModalProps } from './components/ThemePickerModal';
+export { useTableGlass, glassSolid } from './tableGlass';
 
 /* Вход через внешнего провайдера (Keycloak / любой OIDC) */
 export {
@@ -102,7 +116,7 @@ export { default as StatCard } from './components/StatCard';
 export type { StatCardProps } from './components/StatCard';
 export { default as LoadingOverlay } from './components/LoadingOverlay';
 export type { LoadingOverlayProps } from './components/LoadingOverlay';
-export { FeedbackProvider, useToast, useConfirm } from './components/Feedback';
+export { FeedbackProvider, useToast, useToastSafe, useConfirm } from './components/Feedback';
 export type { ToastApi, ToastOptions, ConfirmOptions } from './components/Feedback';
 export { default as PhotoViewerModal } from './components/PhotoViewerModal';
 export type { PhotoViewerModalProps, ViewerPhoto } from './components/PhotoViewerModal';
@@ -131,7 +145,12 @@ export type {
   AppContextType, AppModuleOptions, ModuleProviderProps, ProfileModalProps,
   SettingDef, SettingsSchema, SettingValues, SettingSetters,
   UsePersistentStateOptions, BoundPageLayoutProps,
+  SettingsStorageMode, SessionTrackingOptions, AclRegistryOptions, SsoModuleOptions,
 } from './context/AppContext';
+
+/* Настройки профиля на сервере (гидратация + дебаунс-запись) */
+export { useSettingsBridge } from './settingsSync';
+export type { SettingsBridgeOptions, SettingsBridgeResult } from './settingsSync';
 
 /* Хуки */
 export {
@@ -150,10 +169,11 @@ export type {
   UseMutationOptions, UseMutationResult, MutationRunResult, MutationCancelReason,
 } from './hooks';
 
-/* Утилиты, поиск, базовые стили */
+/* Утилиты, поиск, базовые стили и оболочка браузера */
 export * from './utils';
 export * from './highlight';
-export { useGlobalStyles, GLOBAL_CSS, GLOBAL_STYLE_ID } from './styles/global';
+export { useGlobalStyles, setThemeMetaDefaults, GLOBAL_CSS, GLOBAL_STYLE_ID } from './styles/global';
+export type { ThemeMetaOptions } from './styles/global';
 
 /* Excel: сборка и стилизация .xlsx (без зависимости от exceljs) */
 export {
@@ -166,12 +186,14 @@ export type {
   ExcelCellStyleOptions, ExcelCellColumn,
 } from './excel';
 
-/* Хранилище: единые ключи настроек таблиц и фильтров */
+/* Хранилище: ключи, версии и миграции настроек таблиц и фильтров */
 export {
   TABLE_COLUMNS_PREFIX, TABLE_MOBILE_FIELDS_PREFIX, FILTERS_PREFIX,
   tableColumnsKey, tableMobileFieldsKey, filtersKey,
-  hasBrowserStorage, readStoredJson, writeStoredJson,
+  hasBrowserStorage, readStoredJson, writeStoredJson, removeStoredKey,
+  registerStorageSchema, registerStorageSchemas, storageSchemaFor,
 } from './storage';
+export type { StorageSchema } from './storage';
 
 /* Иконки и темы */
 export * from './components/icons';
