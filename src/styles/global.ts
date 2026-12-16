@@ -1,17 +1,20 @@
 // global.ts — базовые стили UI Kit + оформление оболочки браузера.
 //
-// ИЗМЕНЕНИЕ (идея 9): useGlobalStyles(theme) теперь красит и «chrome» браузера:
-//  • <meta name="theme-color"> — адресная строка мобильного браузера
-//    совпадает с шапкой сервиса (по умолчанию bgSurface);
-//  • msapplication-TileColor — плитка Windows;
-//  • favicon перерисовывается в палитре активной темы (SVG data-URI:
-//    акцентная плашка + знак сервиса). Меняется вместе с темой.
+// ИЗМЕНЕНИЕ: иконка вкладки БОЛЬШЕ НЕ ЗАВИСИТ ОТ ТЕМЫ.
+// Прежняя версия перерисовывала favicon в палитре активной темы (акцентная
+// плашка + буква сервиса). На переключении тем это выглядело как «мигающая»
+// иконка вкладки и спорило с фирменным знаком сервиса. Теперь favicon
+// принадлежит сервису: библиотека его не создаёт, не подменяет и не удаляет.
+// Если link остался от прежней версии (в т. ч. после hot-reload), он снимается
+// один раз — браузер возвращается к иконке из index.html.
 //
-// Favicon opt-in: сырые вызовы useGlobalStyles(theme) его не трогают.
-// createAppModule включает его сам (знак — первая буква названия сервиса),
-// отключается опцией themeMeta: { favicon: false } или themeMeta: false.
+// Из оформления оболочки осталась только адресная строка мобильного браузера
+// (<meta name="theme-color">) и плитка Windows: они красятся в цвет шапки
+// и не трогают ни иконку, ни содержимое вкладки.
 //
 // Reset намеренно минимальный: box-sizing, обнуление полей, шрифт, сглаживание.
+// Никаких body { font-size / line-height } — они наследуются всеми компонентами
+// и меняют метрики. Типографика задаётся самими компонентами.
 import { colorScheme, type Theme } from '../themes/theme';
 import { useIsoLayoutEffect, useStyleTag } from '../hooks';
 
@@ -52,6 +55,7 @@ button, input, optgroup, select, textarea { font-family: inherit; margin: 0; }
 }
 
 @media (max-width: 640px) {
+  /* iOS Safari зумит страницу при фокусе, если шрифт поля < 16px */
   input, textarea, select { font-size: 16px !important; }
   button { -webkit-tap-highlight-color: transparent; }
   *::-webkit-scrollbar { width: 4px; height: 4px; }
@@ -61,29 +65,23 @@ button, input, optgroup, select, textarea { font-family: inherit; margin: 0; }
 /* ───────────────────────── Оболочка браузера ───────────────────────── */
 
 export interface ThemeMetaOptions {
-  /** Перерисовывать favicon в палитре темы. @default false */
-  favicon?: boolean;
-  /** Знак на favicon (буква/глиф). @default '◈' */
-  mark?: string;
   /** Цвет адресной строки: шапка или фон страницы. @default 'surface' */
   barColor?: 'surface' | 'bg';
-  /** Форма плашки favicon. @default 'rounded' */
+  /** @deprecated Игнорируется: иконка вкладки не меняется при смене темы. */
+  favicon?: boolean;
+  /** @deprecated Игнорируется: знак на favicon больше не генерируется. */
+  mark?: string;
+  /** @deprecated Игнорируется: форма плашки favicon больше не используется. */
   shape?: 'rounded' | 'circle';
 }
 
-let metaDefaults: ThemeMetaOptions = { favicon: false, barColor: 'surface', shape: 'rounded' };
+const META_DEFAULTS: ThemeMetaOptions = { barColor: 'surface' };
+let metaDefaults: ThemeMetaOptions = { ...META_DEFAULTS };
 
 /** Настройки оболочки по умолчанию (вызывается модулем приложения). */
 export function setThemeMetaDefaults(next: ThemeMetaOptions | null): void {
-  metaDefaults = next
-    ? { favicon: false, barColor: 'surface', shape: 'rounded', ...next }
-    : { favicon: false, barColor: 'surface', shape: 'rounded' };
+  metaDefaults = next ? { ...META_DEFAULTS, ...next } : { ...META_DEFAULTS };
 }
-
-const escapeXml = (s: string): string =>
-  s.replace(/[&<>"']/g, (c) => (
-    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&apos;'
-  ));
 
 function ensureMeta(name: string, id: string): HTMLMetaElement | null {
   if (typeof document === 'undefined') return null;
@@ -100,54 +98,43 @@ function ensureMeta(name: string, id: string): HTMLMetaElement | null {
   return el;
 }
 
+/**
+ * Снимает link, оставленный прежней версией библиотеки.
+ * Собственную иконку сервиса (link из index.html) не трогаем.
+ */
+function removeThemeFavicon(): void {
+  if (typeof document === 'undefined') return;
+  document.getElementById('kbs-favicon')?.remove();
+}
+
+/** Красим только адресную строку / плитку — иконку вкладки не трогаем. */
 function applyBrowserChrome(theme: Theme, opts: ThemeMetaOptions): void {
   if (typeof document === 'undefined') return;
   const bar = opts.barColor === 'bg' ? theme.bg : theme.bgSurface;
   ensureMeta('theme-color', 'kbs-theme-color')?.setAttribute('content', bar);
   ensureMeta('msapplication-TileColor', 'kbs-tile-color')?.setAttribute('content', bar);
-
-  if (!opts.favicon) return;
-  const mark = escapeXml((opts.mark ?? '◈').slice(0, 2));
-  const rx = opts.shape === 'circle' ? 32 : 14;
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">` +
-    `<rect width="64" height="64" rx="${rx}" fill="${theme.accent}"/>` +
-    `<text x="32" y="45" text-anchor="middle" font-family="system-ui,Segoe UI,Roboto,Arial,sans-serif" ` +
-    `font-size="36" font-weight="700" fill="${theme.accentText}">${mark}</text></svg>`;
-
-  let link = document.getElementById('kbs-favicon') as HTMLLinkElement | null;
-  if (!link) {
-    link = document.createElement('link');
-    link.id = 'kbs-favicon';
-    link.rel = 'icon';
-    document.head.appendChild(link);
-  }
-  link.type = 'image/svg+xml';
-  link.setAttribute('sizes', 'any');
-  link.href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
 /**
  * Инжектит базовые стили библиотеки (идемпотентно по id).
  * @param theme если передана — выставляет переменные скроллбаров, color-scheme
- *              и оформление оболочки браузера (адресная строка, favicon).
+ *              и цвет адресной строки мобильного браузера.
  * @param meta  переопределение настроек оболочки для конкретного вызова.
  */
 export function useGlobalStyles(theme?: Theme, meta?: ThemeMetaOptions): void {
   useStyleTag(GLOBAL_STYLE_ID, GLOBAL_CSS);
 
-  const favicon = meta?.favicon ?? metaDefaults.favicon ?? false;
-  const mark = meta?.mark ?? metaDefaults.mark ?? '◈';
   const barColor = meta?.barColor ?? metaDefaults.barColor ?? 'surface';
-  const shape = meta?.shape ?? metaDefaults.shape ?? 'rounded';
 
   useIsoLayoutEffect(() => {
-    if (!theme || typeof document === 'undefined') return;
+    if (typeof document === 'undefined') return;
+    removeThemeFavicon();
+    if (!theme) return;
     const r = document.documentElement;
     r.style.setProperty('--kbs-sb-thumb', theme.scrollbarThumb);
     r.style.setProperty('--kbs-sb-track', 'transparent');
     r.style.setProperty('--kbs-sb-accent', theme.accent);
     r.style.setProperty('color-scheme', colorScheme(theme.bg));
-    applyBrowserChrome(theme, { favicon, mark, barColor, shape });
-  }, [theme, favicon, mark, barColor, shape]);
+    applyBrowserChrome(theme, { barColor });
+  }, [theme, barColor]);
 }

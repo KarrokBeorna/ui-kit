@@ -409,11 +409,9 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     const ssoSkip = ssoCfg.skipPaths ?? ['/login', '/auth/callback'];
 
     registerStorageSchemas(storageSchemas);
-    setThemeMetaDefaults(themeMeta === false ? null : {
-      favicon: true,
-      mark: (siteName.trim().charAt(0) || '◈').toUpperCase(),
-      ...(themeMeta ?? {}),
-    });
+    // Оболочка браузера: красим только адресную строку мобильного браузера.
+    // Иконка вкладки принадлежит сервису и не меняется при смене темы.
+    setThemeMetaDefaults(themeMeta === false ? null : { barColor: 'surface', ...(themeMeta ?? {}) });
 
     const AuthContext = createContext<AuthContextType<TUser> | undefined>(undefined);
     const UIContext = createContext<(BaseUIState & SettingValues<S> & SettingSetters<S>) | undefined>(undefined);
