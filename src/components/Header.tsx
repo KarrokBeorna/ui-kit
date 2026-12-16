@@ -149,7 +149,7 @@ function NavIcon({ size, children }: { size: number; children: ReactNode }) {
   );
 }
 
-/** Кнопка «Оформление и тема»: палитра + индикатор текущей темы. */
+/** Кнопка «Оформление и тема»: 32×28, палитра + индикатор текущей темы. */
 function ThemeSettingsButton({ t, onClick, dot, themeLabel }: {
   t: Theme; onClick: () => void; dot?: string; themeLabel?: string;
 }) {
@@ -158,16 +158,17 @@ function ThemeSettingsButton({ t, onClick, dot, themeLabel }: {
       aria-label="Оформление и тема"
       title={themeLabel ? `Оформление и тема · сейчас: ${themeLabel}` : 'Оформление и тема'}
       style={{
-        position: 'relative', width: 32, height: 32, padding: 0,
+        position: 'relative', width: 32, height: 28, flexShrink: 0, padding: 0,
         border: 'none', borderRadius: 8, cursor: 'pointer',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         touchAction: 'manipulation',
       }}>
-      <PaletteGlyph s={17} />
+      <PaletteGlyph s={15} />
       {dot && (
         <span aria-hidden style={{
-          position: 'absolute', right: 3, bottom: 3, width: 8, height: 8, borderRadius: '50%',
-          background: dot, boxShadow: `0 0 7px ${dot}`, border: `1.5px solid ${t.bgSurface}`,
+          position: 'absolute', right: 2, bottom: 2,
+          width: 7, height: 7, borderRadius: '50%', background: dot,
+          boxShadow: `0 0 0 1.5px ${t.bgSurface}, 0 0 7px ${dot}`,
         }} />
       )}
     </button>
@@ -343,19 +344,22 @@ export const LayoutToggle = memo(function LayoutToggle({ mode, onChange, theme: 
   );
 });
 
-const CompactLayoutToggle = memo(function CompactLayoutToggle({ mode, onChange, theme: t, size = 24 }: LayoutToggleProps & { size?: number }) {
+/** Компактный переключатель раскладки шапки: квадрат 20×20. */
+const CompactLayoutToggle = memo(function CompactLayoutToggle({
+  mode, onChange, theme: t, size = 20,
+}: LayoutToggleProps & { size?: number }) {
   useStyleTag('kbs-layout-toggle-css', LAYOUT_CSS);
-  const { isTouch } = useResponsive();
   const next: LayoutMode = mode === 'horizontal' ? 'vertical' : 'horizontal';
   const nextLabel = next === 'vertical' ? 'вертикальное' : 'горизонтальное';
-  const hit = isTouch ? Math.max(size, 44) : size;
   const Icon = mode === 'horizontal' ? IcoHorHeader : IcoVerHeader;
   return (
     <button type="button" className="kbs-icon-btn" onClick={() => onChange(next)}
       title={`Включить ${nextLabel} меню`} aria-label={`Переключить на ${nextLabel} меню`}
       style={{
-        width: hit, height: hit, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-        border: 'none', borderRadius: 8, cursor: 'pointer', touchAction: 'manipulation', ...ltVars(t),
+        width: size, height: size, flexShrink: 0, padding: 0,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        border: 'none', borderRadius: 6, cursor: 'pointer',
+        touchAction: 'manipulation', ...ltVars(t),
       }}>
       <Icon s={Math.round(size * 0.65)} />
     </button>
@@ -487,7 +491,7 @@ function Controls({ t, compact, direction, showLayoutToggle, layout, onLayoutCha
     }}>
       {showLayoutToggle && onLayoutChange && (
         compact
-          ? <CompactLayoutToggle mode={layout} onChange={onLayoutChange} theme={t} size={24} />
+          ? <CompactLayoutToggle mode={layout} onChange={onLayoutChange} theme={t} size={20} />
           : <LayoutToggle mode={layout} onChange={onLayoutChange} theme={t} />
       )}
       {onThemeSettingsClick && (
