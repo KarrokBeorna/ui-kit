@@ -320,6 +320,7 @@ export interface ModuleProviderProps {
 export type BoundPageLayoutProps = Pick<
   PageLayoutProps,
   'title' | 'actions' | 'children' | 'padding' | 'paddingBottom' | 'mergeMobileHeader' | 'allowFullscreen'
+  | 'themeBackground' | 'themeBackgroundNote'
 >;
 
 const DEFAULT_ENDPOINTS: AuthEndpoints = {
@@ -764,6 +765,7 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
     /* ── Привязанный PageLayout ── */
     const BoundPageLayout = ({
       title, actions, children, padding, paddingBottom, mergeMobileHeader, allowFullscreen,
+      themeBackground, themeBackgroundNote,
     }: BoundPageLayoutProps) => {
       const { user, logout, changePassword, refreshUser, theme, layout, setTheme, setLayout } = useApp();
       const [profileOpen, setProfileOpen] = useState(false);
@@ -801,6 +803,8 @@ export function createAppModule<TUser extends BaseUser = BaseUser>() {
             showNavigation={showNavigation}
             mergeMobileHeader={mergeMobileHeader}
             allowFullscreen={allowFullscreen}
+            themeBackground={themeBackground}
+            themeBackgroundNote={themeBackgroundNote}
             onProfileClick={canSeeProfile ? () => setProfileOpen(true) : undefined}
             title={title} actions={actions} padding={padding} paddingBottom={paddingBottom}
           >

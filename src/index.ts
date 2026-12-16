@@ -98,6 +98,8 @@ export { SantaHat, Garland, PaletteGlyph } from './components/festive';
 export type { SantaHatProps, GarlandProps } from './components/festive';
 export { default as ThemeBackground, BACKGROUND_SCENE_LABELS } from './components/ThemeBackground';
 export type { ThemeBackgroundProps } from './components/ThemeBackground';
+export { ThemeBackgroundScope, useThemeBackgroundScope } from './themeBackgroundScope';
+export type { ThemeBackgroundScopeValue, ThemeBackgroundScopeProps } from './themeBackgroundScope';
 export { default as ThemePickerModal } from './components/ThemePickerModal';
 export type { ThemePickerModalProps } from './components/ThemePickerModal';
 export { useTableGlass, glassSolid } from './tableGlass';

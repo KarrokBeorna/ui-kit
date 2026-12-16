@@ -1,11 +1,13 @@
 // ThemePickerModal.tsx — единая точка настройки оформления.
 //
-// ИЗМЕНЕНИЯ:
-//  • Добавлен регулятор «Прозрачность таблиц» (0…60 %) с живым предпросмотром:
-//    миниатюра показывает настоящие слои таблицы (подложка + строки + шапка)
-//    поверх имитации сцены темы — эффект видно ещё до закрытия окна.
-//  • Переключатель темы из шапки переехал сюда: модалка остаётся единственным
-//    местом выбора темы и оформления.
+// ИЗМЕНЕНИЕ: если страница запретила фон (ThemeBackgroundScope /
+// PageLayout themeBackground={false}), переключатель «Анимированный фон
+// страниц» показывается заблокированным с причиной. Значение настройки
+// остаётся видимым — пользователь понимает, что на других страницах фон
+// работает, а здесь он выключен конструктивно, а не «сломался».
+//
+// Ранее: палитры шести тем, гирлянда/шапка, регулятор прозрачности таблиц
+// с живым предпросмотром настоящих слоёв таблицы.
 import { useMemo } from 'react';
 import Modal, { type ModalField } from './Modal';
 import Checkbox from './Checkbox';
@@ -14,6 +16,7 @@ import { themes, type Theme, type ThemeName } from '../themes/theme';
 import { useResponsive } from '../context/AppContext';
 import { useDecor, TABLE_TRANSPARENCY_MAX } from '../decor';
 import { useTableGlass, glassSolid } from '../tableGlass';
+import { useThemeBackgroundScope } from '../themeBackgroundScope';
 import { BACKGROUND_SCENE_LABELS } from './ThemeBackground';
 
 export interface ThemePickerModalProps {
@@ -108,10 +111,16 @@ function GlassPreview({ t, pct }: { t: Theme; pct: number }) {
 export default function ThemePickerModal({ isOpen, onClose, theme, onThemeChange }: ThemePickerModalProps) {
   const t = themes[theme];
   const { isMobile } = useResponsive();
+  const backgroundScope = useThemeBackgroundScope();
   const {
     festiveHeader, themeBackground, tableTransparency,
     setFestiveHeader, setThemeBackground, setTableTransparency,
   } = useDecor();
+
+  const backgroundDescription = backgroundScope.enabled
+    ? `Сцена текущей темы: ${BACKGROUND_SCENE_LABELS[theme]}`
+    : `На этой странице фон выключен навсегда${backgroundScope.reason ? ` — ${backgroundScope.reason}` : ''}. `
+      + 'Настройка сохранится для остальных страниц.';
 
   const fields = useMemo<ModalField[]>(() => [{
     row: 0, col: 0,
@@ -132,8 +141,9 @@ export default function ThemePickerModal({ isOpen, onClose, theme, onThemeChange
             label="Новогоднее оформление шапки"
             description="Мигающая гирлянда и шапка Деда Мороза на логотипе" />
           <Checkbox theme={t} checked={themeBackground} onChange={setThemeBackground}
+            disabled={!backgroundScope.enabled}
             label="Анимированный фон страниц"
-            description={`Сцена текущей темы: ${BACKGROUND_SCENE_LABELS[theme]}`} />
+            description={backgroundDescription} />
         </div>
 
         <div style={{ borderTop: `1px solid ${t.borderSubtle}`, paddingTop: 14 }}>
@@ -160,6 +170,7 @@ export default function ThemePickerModal({ isOpen, onClose, theme, onThemeChange
       </div>
     ),
   }], [t, theme, isMobile, festiveHeader, themeBackground, tableTransparency,
+    backgroundScope.enabled, backgroundDescription,
     setFestiveHeader, setThemeBackground, setTableTransparency, onThemeChange]);
 
   return (

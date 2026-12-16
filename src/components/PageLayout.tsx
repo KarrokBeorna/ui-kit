@@ -1,15 +1,16 @@
 // PageLayout.tsx — каркас страницы: Header + заголовок + контент + футер.
 //
-// ИЗМЕНЕНИЯ (оформление):
-//  • ThemeBackground: анимированный фон темы под всем контентом (fixed, z0,
-//    pointer-events:none). Контент поднят на z1 — фон виден в зазорах между
-//    карточками/таблицами и никогда не перехватывает события.
-//  • ThemePickerModal: модалка «Оформление и тема» (палитры + переключатели
-//    гирлянды/шапки и фона). Открывается кнопкой-палитрой в шапке
-//    (десктоп — рядом с темой, мобильный — строка в drawer).
+// ИЗМЕНЕНИЕ: проп themeBackground (по умолчанию true).
+// false — страница НИКОГДА не показывает анимированный фон темы: канвас не
+// монтируется вовсе, а вся страница оборачивается в ThemeBackgroundScope,
+// поэтому запрет наследуют и вложенные компоненты, и модалка оформления
+// (переключатель фона в ней блокируется с пояснением themeBackgroundNote).
+// Глобальная настройка пользователя при этом не изменяется — на остальных
+// страницах фон продолжает работать.
 //
-// Ранее: mergeMobileHeader, allowFullscreen, CSS-футер (hover/focus ссылки),
-// scrollMode content/inner, safe-area.
+// Ранее: анимированный фон темы под контентом (z0), контент поднят на z1,
+// модалка «Оформление и тема» по кнопке-палитре в шапке, mergeMobileHeader,
+// allowFullscreen, CSS-футер, scrollMode content/inner, safe-area.
 import React, { useCallback, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Header, type HeaderProps, type LayoutMode } from './Header';
@@ -21,6 +22,7 @@ import { filterNavTabs, matchActiveTab, type NavTab, type NavUser } from './Nav'
 import { IcoFullscreen, IcoExitFullscreen } from './icons';
 import ThemeBackground from './ThemeBackground';
 import ThemePickerModal from './ThemePickerModal';
+import { ThemeBackgroundScope } from '../themeBackgroundScope';
 
 export interface FooterConfig {
   email?: string;
@@ -44,6 +46,14 @@ export interface PageLayoutProps<TUser extends NavUser = NavUser> {
   showNavigation?: boolean;
   mergeMobileHeader?: boolean;
   allowFullscreen?: boolean;
+  /**
+   * Анимированный фон темы на этой странице.
+   * false — не показывать никогда, независимо от настройки пользователя.
+   * @default true
+   */
+  themeBackground?: boolean;
+  /** Причина запрета — покажется в модалке «Оформление и тема». */
+  themeBackgroundNote?: string;
   title?: string;
   actions?: React.ReactNode;
   padding?: string;
@@ -118,8 +128,8 @@ const CreatorFooter = ({ siteName, theme, config }: { siteName: string; theme: T
 export function PageLayout<TUser extends NavUser = NavUser>({
   siteName, logo, user, tabs, guestTabs = false, onSignOut,
   theme, onThemeChange, layout, onLayoutChange, showNavigation = true,
-  mergeMobileHeader = true,
-  allowFullscreen = false,
+  mergeMobileHeader = true, allowFullscreen = false,
+  themeBackground = true, themeBackgroundNote,
   title, actions, padding, paddingBottom,
   scrollMode = 'content', onProfileClick, headerProps, footer, children,
 }: PageLayoutProps<TUser>) {
@@ -158,66 +168,69 @@ export function PageLayout<TUser extends NavUser = NavUser>({
   const contentPadding = padding ?? 'clamp(12px, 3vw, 24px)';
 
   return (
-    <div className="kbs-shell" style={{
-      height: '100dvh', overflow: 'hidden', display: 'flex', boxSizing: 'border-box',
-      flexDirection: effectiveLayout === 'vertical' ? 'row' : 'column',
-      background: t.bg, color: t.text, colorScheme: colorScheme(t.bg),
-    }}>
-      {/* Анимированный фон темы: под шапкой и контентом, не выделяется. */}
-      <ThemeBackground theme={theme} />
-      {!hideMobileHeader && <Header {...headerCommonProps} />}
-      <div className="kbs-content" style={{
-        flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, boxSizing: 'border-box',
-        position: 'relative', zIndex: 1,
-        padding: contentPadding,
-        paddingBottom: paddingBottom ?? 'calc(env(safe-area-inset-bottom, 0px) + 8px)',
-        paddingTop: hideMobileHeader
-          ? `calc(env(safe-area-inset-top, 0px) + ${contentPadding})`
-          : '12px',
+    <ThemeBackgroundScope enabled={themeBackground} reason={themeBackgroundNote}>
+      <div className="kbs-shell" style={{
+        height: '100dvh', overflow: 'hidden', display: 'flex', boxSizing: 'border-box',
+        flexDirection: effectiveLayout === 'vertical' ? 'row' : 'column',
+        background: t.bg, color: t.text, colorScheme: colorScheme(t.bg),
       }}>
-        {showHeaderBlock && (
-          <div className="kbs-page-head" style={{
-            flexShrink: 0, display: 'flex', justifyContent: 'space-between',
-            alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10,
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-              {hideMobileHeader && <Header {...headerCommonProps} mobileEmbedded />}
-              {allowFullscreen && (
-                <button type="button" className="kbs-page-fs-btn" onClick={toggleFullscreen}
-                  aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
-                  title={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
-                  style={{
-                    borderRadius: 8, cursor: 'pointer', padding: 6,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    minWidth: 36, minHeight: 36, flexShrink: 0, touchAction: 'manipulation',
-                    '--kbs-page-border': t.border, '--kbs-page-icon': t.iconColor,
-                    '--kbs-page-accent': t.accent, '--kbs-page-hover': t.navHoverBg,
-                  } as React.CSSProperties}>
-                  {isFullscreen ? <IcoExitFullscreen s={16} /> : <IcoFullscreen s={16} />}
-                </button>
-              )}
-              {title && (
-                <h2 className="kbs-page-title" style={{
-                  margin: 0, color: t.text, fontSize: 'clamp(18px, 2.5vw, 24px)',
-                  overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
-                }}>{title}</h2>
-              )}
-            </div>
-            {actions && <div className="kbs-page-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{actions}</div>}
-          </div>
-        )}
-        <div className="kbs-scroll" style={{
-          flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
-          overflow: scrollMode === 'content' ? 'auto' : 'visible', overscrollBehavior: 'contain',
+        {/* Фон темы: под шапкой и контентом, не выделяется.
+            На страницах с themeBackground={false} не монтируется вовсе. */}
+        {themeBackground && <ThemeBackground theme={theme} />}
+        {!hideMobileHeader && <Header {...headerCommonProps} />}
+        <div className="kbs-content" style={{
+          flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, boxSizing: 'border-box',
+          position: 'relative', zIndex: 1,
+          padding: contentPadding,
+          paddingBottom: paddingBottom ?? 'calc(env(safe-area-inset-bottom, 0px) + 8px)',
+          paddingTop: hideMobileHeader
+            ? `calc(env(safe-area-inset-top, 0px) + ${contentPadding})`
+            : '12px',
         }}>
-          {children}
+          {showHeaderBlock && (
+            <div className="kbs-page-head" style={{
+              flexShrink: 0, display: 'flex', justifyContent: 'space-between',
+              alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                {hideMobileHeader && <Header {...headerCommonProps} mobileEmbedded />}
+                {allowFullscreen && (
+                  <button type="button" className="kbs-page-fs-btn" onClick={toggleFullscreen}
+                    aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
+                    title={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'}
+                    style={{
+                      borderRadius: 8, cursor: 'pointer', padding: 6,
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      minWidth: 36, minHeight: 36, flexShrink: 0, touchAction: 'manipulation',
+                      '--kbs-page-border': t.border, '--kbs-page-icon': t.iconColor,
+                      '--kbs-page-accent': t.accent, '--kbs-page-hover': t.navHoverBg,
+                    } as React.CSSProperties}>
+                    {isFullscreen ? <IcoExitFullscreen s={16} /> : <IcoFullscreen s={16} />}
+                  </button>
+                )}
+                {title && (
+                  <h2 className="kbs-page-title" style={{
+                    margin: 0, color: t.text, fontSize: 'clamp(18px, 2.5vw, 24px)',
+                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+                  }}>{title}</h2>
+                )}
+              </div>
+              {actions && <div className="kbs-page-actions" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{actions}</div>}
+            </div>
+          )}
+          <div className="kbs-scroll" style={{
+            flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
+            overflow: scrollMode === 'content' ? 'auto' : 'visible', overscrollBehavior: 'contain',
+          }}>
+            {children}
+          </div>
+          {footer !== false && <CreatorFooter siteName={siteName} theme={t} config={footer ?? {}} />}
         </div>
-        {footer !== false && <CreatorFooter siteName={siteName} theme={t} config={footer ?? {}} />}
+        <ThemePickerModal
+          isOpen={themeModalOpen} onClose={() => setThemeModalOpen(false)}
+          theme={theme} onThemeChange={onThemeChange}
+        />
       </div>
-      <ThemePickerModal
-        isOpen={themeModalOpen} onClose={() => setThemeModalOpen(false)}
-        theme={theme} onThemeChange={onThemeChange}
-      />
-    </div>
+    </ThemeBackgroundScope>
   );
 }

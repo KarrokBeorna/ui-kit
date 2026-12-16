@@ -22,6 +22,7 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
 import type { ThemeName } from '../themes/theme';
 import { useDecor } from '../decor';
+import { useThemeBackgroundScope } from '../themeBackgroundScope';
 
 export const BACKGROUND_SCENE_LABELS: Record<ThemeName, string> = {
   light: 'Снегопад и деревня',
@@ -1460,7 +1461,11 @@ const FACTORY: Record<ThemeName, (w: number, h: number) => Scene> = {
 export interface ThemeBackgroundProps {
   /** Активная тема — определяет сцену. */
   theme: ThemeName;
-  /** Внешнее переопределение (по умолчанию — глобальная настройка useDecor). */
+  /**
+   * Внешнее переопределение глобальной настройки useDecor().
+   * Запрет страницы (ThemeBackgroundScope / PageLayout themeBackground={false})
+   * сильнее этого пропа: на такой странице фон не появится никогда.
+   */
   enabled?: boolean;
   zIndex?: number;
   style?: CSSProperties;
@@ -1469,7 +1474,10 @@ export interface ThemeBackgroundProps {
 /** Анимированный фон страницы. Не выделяется, не перехватывает события. */
 export default function ThemeBackground({ theme, enabled, zIndex = 0, style }: ThemeBackgroundProps) {
   const { themeBackground } = useDecor();
-  const on = enabled ?? themeBackground;
+  const scope = useThemeBackgroundScope();
+  // Правило страницы важнее пользовательской настройки: киоск-схема остаётся
+  // чистой даже если фон включён во всём остальном приложении.
+  const on = scope.enabled && (enabled ?? themeBackground);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
