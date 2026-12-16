@@ -11,7 +11,6 @@ import {
   useState, useEffect, type CSSProperties, type FormEvent, type ReactNode,
 } from 'react';
 import { colorScheme, type Theme, type ThemeName } from '../themes/theme';
-import { ThemeSwitcher } from './Header';
 import { IcoLogIn } from './icons';
 import CustomInput, { type CustomInputType } from './CustomInput';
 import { useResponsive } from '../context/AppContext';
@@ -142,17 +141,24 @@ export function AuthPage({
         width: isMobile ? 360 : 560, height: isMobile ? 360 : 560, borderRadius: '50%',
         background: `radial-gradient(circle, ${t.border}18 0%, transparent 70%)`, pointerEvents: 'none',
       }} />
-      <div style={{ position: 'absolute', top: isMobile ? 12 : 24, right: isMobile ? 12 : 24, zIndex: 2, display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ position: 'absolute', top: isMobile ? 12 : 24, right: isMobile ? 12 : 24, zIndex: 2 }}>
         <button type="button" className="kbs-auth-decor-btn"
           onClick={() => setThemeModalOpen(true)}
-          aria-label="Оформление и тема" title="Оформление и тема: палитра, гирлянда, фон"
+          aria-label="Оформление и тема"
+          title={`Оформление и тема · сейчас: ${t.label}`}
           style={{
-            width: isMobile ? 40 : 32, height: isMobile ? 40 : 32, borderRadius: 8, padding: 0,
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            height: isMobile ? 40 : 34, padding: isMobile ? '0 14px' : '0 12px',
+            borderRadius: 10, display: 'flex', alignItems: 'center', gap: 8,
+            fontSize: 13, fontFamily: 'inherit', fontWeight: 500,
+            background: t.bgSurface, boxShadow: t.shadow,
           }}>
           <PaletteGlyph s={17} />
+          {!isMobile && <span>Оформление</span>}
+          <span aria-hidden style={{
+            width: 10, height: 10, borderRadius: '50%', background: t.accent,
+            boxShadow: `0 0 8px ${t.accent}`, flexShrink: 0,
+          }} />
         </button>
-        <ThemeSwitcher theme={theme} onChange={onThemeChange} t={t} compact={isMobile} />
       </div>
       <div className="kbs-auth-card" style={{
         margin: 'auto', position: 'relative', zIndex: 1, width: '100%', maxWidth: isMobile ? '100%' : 420,

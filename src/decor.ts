@@ -1,25 +1,36 @@
-// decor.ts — глобальные настройки оформления: новогодняя шапка (гирлянда +
-// шапка Деда Мороза) и анимированный фон темы. Хранятся в localStorage,
-// синхронизируются между вкладками. Провайдер не нужен: стор глобальный,
-// поэтому работает и в createAppModule, и в «сырых» компонентах библиотеки.
+// decor.ts — глобальные настройки оформления.
+//
+// ДОБАВЛЕНО: tableTransparency (0…60 %) — насколько фон таблиц пропускает
+// анимированную сцену темы. Значение живёт рядом с гирляндой и фоном,
+// переживает перезагрузку и синхронизируется между вкладками.
 import { useMemo, useSyncExternalStore } from 'react';
+
+/** Потолок прозрачности таблиц, %: дальше текст перестаёт читаться. */
+export const TABLE_TRANSPARENCY_MAX = 60;
 
 export interface DecorState {
   /** Гирлянда и шапка Деда Мороза в шапке. */
   festiveHeader: boolean;
   /** Анимированный фон страниц (сцена зависит от темы). */
   themeBackground: boolean;
+  /** Прозрачность фона таблиц, % (0 — непрозрачная таблица). */
+  tableTransparency: number;
 }
 
 export interface DecorApi extends DecorState {
   setFestiveHeader: (v: boolean) => void;
   setThemeBackground: (v: boolean) => void;
+  setTableTransparency: (v: number) => void;
 }
 
 const KEYS: Record<keyof DecorState, string> = {
   festiveHeader: 'kbs-decor-festive',
   themeBackground: 'kbs-decor-background',
+  tableTransparency: 'kbs-decor-table-transparency',
 };
+
+const clampPct = (v: number): number =>
+  Math.max(0, Math.min(TABLE_TRANSPARENCY_MAX, Math.round(Number.isFinite(v) ? v : 0)));
 
 function readFlag(key: string, def: boolean): boolean {
   if (typeof window === 'undefined') return def;
@@ -29,29 +40,43 @@ function readFlag(key: string, def: boolean): boolean {
   } catch { return def; }
 }
 
-let state: DecorState = {
+function readPct(key: string, def: number): number {
+  if (typeof window === 'undefined') return def;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw === null ? def : clampPct(Number(raw));
+  } catch { return def; }
+}
+
+const readAll = (): DecorState => ({
   festiveHeader: readFlag(KEYS.festiveHeader, true),
   themeBackground: readFlag(KEYS.themeBackground, true),
-};
+  tableTransparency: readPct(KEYS.tableTransparency, 0),
+});
 
+let state: DecorState = readAll();
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
-function setFlag(key: keyof DecorState, value: boolean): void {
+function setFlag(key: 'festiveHeader' | 'themeBackground', value: boolean): void {
   if (state[key] === value) return;
   state = { ...state, [key]: value };
   try { window.localStorage.setItem(KEYS[key], value ? '1' : '0'); } catch { /* ignore */ }
   emit();
 }
 
-// Синхронизация между вкладками.
+function setPct(value: number): void {
+  const v = clampPct(value);
+  if (state.tableTransparency === v) return;
+  state = { ...state, tableTransparency: v };
+  try { window.localStorage.setItem(KEYS.tableTransparency, String(v)); } catch { /* ignore */ }
+  emit();
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => {
-    if (e.key !== KEYS.festiveHeader && e.key !== KEYS.themeBackground) return;
-    state = {
-      festiveHeader: readFlag(KEYS.festiveHeader, true),
-      themeBackground: readFlag(KEYS.themeBackground, true),
-    };
+    if (!e.key || !Object.values(KEYS).includes(e.key)) return;
+    state = readAll();
     emit();
   });
 }
@@ -66,5 +91,6 @@ export function useDecor(): DecorApi {
     ...s,
     setFestiveHeader: (v: boolean) => setFlag('festiveHeader', v),
     setThemeBackground: (v: boolean) => setFlag('themeBackground', v),
+    setTableTransparency: (v: number) => setPct(v),
   }), [s]);
 }

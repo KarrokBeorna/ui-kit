@@ -149,17 +149,27 @@ function NavIcon({ size, children }: { size: number; children: ReactNode }) {
   );
 }
 
-/** Кнопка «Оформление и тема» (палитра). */
-function ThemeSettingsButton({ t, onClick }: { t: Theme; onClick: () => void }) {
+/** Кнопка «Оформление и тема»: палитра + индикатор текущей темы. */
+function ThemeSettingsButton({ t, onClick, dot, themeLabel }: {
+  t: Theme; onClick: () => void; dot?: string; themeLabel?: string;
+}) {
   return (
     <button type="button" className="kbs-icon-btn" onClick={onClick}
-      aria-label="Оформление и тема" title="Оформление и тема: палитра, гирлянда, фон"
+      aria-label="Оформление и тема"
+      title={themeLabel ? `Оформление и тема · сейчас: ${themeLabel}` : 'Оформление и тема'}
       style={{
-        width: 32, height: 32, padding: 0, border: 'none', borderRadius: 8,
-        cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        position: 'relative', width: 32, height: 32, padding: 0,
+        border: 'none', borderRadius: 8, cursor: 'pointer',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
         touchAction: 'manipulation',
       }}>
       <PaletteGlyph s={17} />
+      {dot && (
+        <span aria-hidden style={{
+          position: 'absolute', right: 3, bottom: 3, width: 8, height: 8, borderRadius: '50%',
+          background: dot, boxShadow: `0 0 7px ${dot}`, border: `1.5px solid ${t.bgSurface}`,
+        }} />
+      )}
     </button>
   );
 }
@@ -279,140 +289,6 @@ export const ThemeSwitcher = memo(function ThemeSwitcher({
           </button>
         );
       })}
-    </div>
-  );
-});
-
-const CompactThemeSwitcher = memo(function CompactThemeSwitcher({
-  theme, onChange, t, size = 24,
-}: ThemeSwitcherProps & { size?: number }) {
-  useStyleTag('kbs-theme-switcher-css', THEME_CSS);
-  const { isTouch, prefersReducedMotion } = useResponsive();
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState({ left: -9999, top: -9999 });
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const menuId = useId();
-  const found = THEME_OPTIONS.findIndex((o) => o.id === theme);
-  const activeIdx = found < 0 ? 0 : found;
-  const current = THEME_OPTIONS[activeIdx];
-
-  useIsoLayoutEffect(() => {
-    if (!open) return;
-    const b = btnRef.current?.getBoundingClientRect();
-    const p = popRef.current;
-    if (!b || !p) return;
-    const w = p.offsetWidth || 100, h = p.offsetHeight || 100;
-    const left = Math.max(8, Math.min(b.right - w, window.innerWidth - w - 8));
-    let top = b.bottom + 6;
-    if (top + h > window.innerHeight - 8 && b.top - h - 6 > 8) top = b.top - h - 6;
-    setPos({ left, top });
-  }, [open]);
-
-  useEffect(() => {
-    const el = popRef.current;
-    if (!el) return;
-    if (open) el.removeAttribute('inert'); else el.setAttribute('inert', '');
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target as Node;
-      if (wrapRef.current?.contains(target) || popRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); btnRef.current?.focus(); }
-    };
-    const onScroll = (e: Event) => { if (!popRef.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('pointerdown', onPointer);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onScroll);
-    const raf = requestAnimationFrame(() => itemRefs.current[activeIdx]?.focus());
-    return () => {
-      document.removeEventListener('pointerdown', onPointer);
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onScroll);
-      cancelAnimationFrame(raf);
-    };
-  }, [open, activeIdx]);
-
-  const onGridKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const n = THEME_OPTIONS.length;
-    const i = itemRefs.current.indexOf(document.activeElement as HTMLButtonElement);
-    let next = -1;
-    if (e.key === 'ArrowRight') next = (i + 1) % n;
-    else if (e.key === 'ArrowLeft') next = (i - 1 + n) % n;
-    else if (e.key === 'ArrowDown') next = (i + 2) % n;
-    else if (e.key === 'ArrowUp') next = (i - 2 + n) % n;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = n - 1;
-    if (next < 0) return;
-    e.preventDefault();
-    itemRefs.current[next]?.focus();
-  };
-
-  const hit = isTouch ? Math.max(size, 44) : size;
-  const itemSize = isTouch ? 44 : 28;
-
-  const popover = (
-    <div ref={popRef} id={menuId} role="menu" aria-label="Выбор темы" onKeyDown={onGridKey}
-      style={{
-        position: 'fixed', left: pos.left, top: pos.top, zIndex: MENU_Z,
-        display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 4, padding: 6, borderRadius: 10,
-        background: t.bgSurface, border: `1px solid ${t.border}`, boxShadow: t.shadowLg,
-        '--seg-accent': t.accent, '--seg-hover': t.navHoverBg,
-        opacity: open ? 1 : 0, visibility: open ? 'visible' : 'hidden',
-        transform: open ? 'translateY(0)' : 'translateY(-6px)',
-        transition: prefersReducedMotion ? 'none'
-          : `opacity .18s ease, transform .18s cubic-bezier(.4,0,.2,1), visibility 0s linear ${open ? '0s' : '.18s'}`,
-      } as CSSProperties}>
-      {THEME_OPTIONS.map((opt, idx) => {
-        const active = idx === activeIdx;
-        return (
-          <button key={opt.id} ref={(el) => { itemRefs.current[idx] = el; }}
-            type="button" role="menuitemradio" aria-checked={active} aria-label={opt.label} title={opt.label}
-            className="kbs-dot-item"
-            onClick={() => { onChange(opt.id); setOpen(false); btnRef.current?.focus(); }}
-            style={{
-              width: itemSize, height: itemSize, padding: 0, borderRadius: 7,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              background: active ? t.selectedBg : 'transparent', border: 'none', cursor: 'pointer', touchAction: 'manipulation',
-            }}>
-            <span style={{
-              width: 12, height: 12, borderRadius: '50%', background: opt.dot,
-              boxShadow: active ? `0 0 10px ${opt.dot}` : 'none',
-              transform: active ? 'scale(1.15)' : 'scale(1)',
-              transition: prefersReducedMotion ? 'none' : 'all .2s',
-            }} />
-          </button>
-        );
-      })}
-    </div>
-  );
-
-  return (
-    <div ref={wrapRef} style={{ position: 'relative', '--seg-accent': t.accent, '--seg-hover': t.navHoverBg } as CSSProperties}>
-      <button ref={btnRef} type="button" className="kbs-dot-btn"
-        onClick={() => setOpen((o) => !o)}
-        title={`Тема: ${current.label}`} aria-label={`Текущая тема: ${current.label}. Сменить`}
-        aria-expanded={open} aria-haspopup="menu" aria-controls={menuId}
-        style={{
-          width: hit, height: hit, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          background: 'transparent', border: `1px solid ${t.border}`, borderRadius: 8, cursor: 'pointer', touchAction: 'manipulation',
-        }}>
-        <span style={{
-          width: size * 0.5, height: size * 0.5, borderRadius: '50%', background: current.dot,
-          boxShadow: `0 0 8px ${current.dot}aa`,
-          transition: prefersReducedMotion ? 'none' : 'background .3s, box-shadow .3s',
-        }} />
-      </button>
-      {typeof document !== 'undefined' && createPortal(popover, document.body)}
     </div>
   );
 });
@@ -592,14 +468,18 @@ function ChangePasswordModal({ t, isOpen, onClose, onSubmit }: {
 }
 
 /* ───────────────────────── Контролы / меню ───────────────────────── */
-function Controls({ t, compact, direction, showLayoutToggle, showThemeSwitcher, layout, onLayoutChange, currentTheme, onThemeChange, onThemeSettingsClick }: {
+function Controls({ t, compact, direction, showLayoutToggle, layout, onLayoutChange,
+  showThemeSwitcher, currentTheme, onThemeSettingsClick }: {
   t: Theme; compact: boolean; direction: 'row' | 'column';
-  showLayoutToggle?: boolean; showThemeSwitcher?: boolean;
-  layout: LayoutMode; onLayoutChange?: (m: LayoutMode) => void;
-  currentTheme?: ThemeName; onThemeChange?: (n: ThemeName) => void;
+  showLayoutToggle?: boolean; layout: LayoutMode; onLayoutChange?: (m: LayoutMode) => void;
+  /** Показывать индикатор текущей темы на кнопке оформления. */
+  showThemeSwitcher?: boolean;
+  currentTheme?: ThemeName;
   onThemeSettingsClick?: () => void;
 }) {
-  if (!showLayoutToggle && !showThemeSwitcher && !onThemeSettingsClick) return null;
+  if (!showLayoutToggle && !onThemeSettingsClick) return null;
+  const themeDot = currentTheme ? themes[currentTheme].accent : undefined;
+  const themeLabel = currentTheme ? themes[currentTheme].label : undefined;
   return (
     <div style={{
       display: 'flex', flexDirection: direction, gap: direction === 'column' ? 2 : 6,
@@ -610,12 +490,11 @@ function Controls({ t, compact, direction, showLayoutToggle, showThemeSwitcher, 
           ? <CompactLayoutToggle mode={layout} onChange={onLayoutChange} theme={t} size={24} />
           : <LayoutToggle mode={layout} onChange={onLayoutChange} theme={t} />
       )}
-      {showThemeSwitcher && currentTheme && onThemeChange && (
-        compact
-          ? <CompactThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} size={24} />
-          : <ThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} compact />
+      {onThemeSettingsClick && (
+        <ThemeSettingsButton t={t} onClick={onThemeSettingsClick}
+          dot={showThemeSwitcher === false ? undefined : themeDot}
+          themeLabel={themeLabel} />
       )}
-      {onThemeSettingsClick && <ThemeSettingsButton t={t} onClick={onThemeSettingsClick} />}
     </div>
   );
 }
@@ -877,7 +756,7 @@ function DesktopHorizontalHeader(p: HeaderProps & { onPasswordChangeRequest?: ()
     showNavigation = true, siteName = 'Nexus', logoSvg = '◈',
     onProfileClick, showSettings = false, onSettingsClick,
     showLayoutToggle = false, showThemeSwitcher = false, layout = 'horizontal', onLayoutChange,
-    currentTheme, onThemeChange, showMoscowTime = false,
+    currentTheme, showMoscowTime = false,
     navStateKey = 'kbs-ui-nav', compactControls = false, onPasswordChangeRequest,
     onThemeSettingsClick,
   } = p;
@@ -934,7 +813,7 @@ function DesktopHorizontalHeader(p: HeaderProps & { onPasswordChangeRequest?: ()
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8, marginLeft: showNavigation ? 0 : 'auto' }}>
         <Controls t={t} compact={compact} direction={compactControls ? 'column' : 'row'}
           layout={layout} onLayoutChange={onLayoutChange}
-          currentTheme={currentTheme} onThemeChange={onThemeChange}
+          currentTheme={currentTheme}
           showLayoutToggle={showNavigation && showLayoutToggle} showThemeSwitcher={showThemeSwitcher}
           onThemeSettingsClick={onThemeSettingsClick} />
         {showMoscowTime && <MoscowTimeWidget t={t} size={isTablet ? 26 : 46} />}
@@ -1029,7 +908,7 @@ function DesktopVerticalHeader(p: HeaderProps & { onPasswordChangeRequest?: () =
     showNavigation = true, siteName = 'Nexus', logoSvg = '◈',
     onProfileClick, showSettings = false, onSettingsClick,
     showLayoutToggle = false, showThemeSwitcher = false, layout = 'vertical', onLayoutChange,
-    currentTheme, onThemeChange, showMoscowTime = false,
+    currentTheme, showMoscowTime = false,
     navStateKey = 'kbs-ui-nav', compactControls = false, onPasswordChangeRequest,
     onThemeSettingsClick,
   } = p;
@@ -1193,11 +1072,11 @@ function DesktopVerticalHeader(p: HeaderProps & { onPasswordChangeRequest?: () =
           );
         })}
       </nav>
-      {((showNavigation && showLayoutToggle) || showThemeSwitcher || onThemeSettingsClick) && (
+      {((showNavigation && showLayoutToggle) || onThemeSettingsClick) && (
         <div style={{ padding: 8, borderTop: `1px solid ${t.borderSubtle}`, display: 'flex', justifyContent: 'center', alignItems: 'center', flexShrink: 0 }}>
           <Controls t={t} compact={compactControls || collapsed} direction={collapsed ? 'column' : 'row'}
             layout={layout} onLayoutChange={onLayoutChange}
-            currentTheme={currentTheme} onThemeChange={onThemeChange}
+            currentTheme={currentTheme}
             showLayoutToggle={showNavigation && showLayoutToggle} showThemeSwitcher={showThemeSwitcher}
             onThemeSettingsClick={onThemeSettingsClick} />
         </div>
@@ -1230,8 +1109,7 @@ export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: ()
   const { festiveHeader } = useDecor();
   const {
     t, activeTab, onTabChange, isLoggedIn, onSignIn, onSignOut, userName, navTabs,
-    showNavigation = true, siteName = 'Nexus', logoSvg = '◈', currentTheme, onThemeChange,
-    showThemeSwitcher = false,
+    showNavigation = true, siteName = 'Nexus', logoSvg = '◈', currentTheme,
     onProfileClick, onPasswordChangeRequest, onSettingsClick, showSettings = false,
     onThemeSettingsClick,
   } = p;
@@ -1476,18 +1354,15 @@ export function MobileMenuButton(p: HeaderProps & { onPasswordChangeRequest?: ()
                     display: 'flex', alignItems: 'center', gap: 12,
                   }}>
                   <span style={{ display: 'flex', color: t.accent }}><PaletteGlyph s={18} /></span>
-                  Оформление и тема
+                  <span style={{ flex: 1 }}>Оформление и тема</span>
+                  {currentTheme && (
+                    <span aria-hidden style={{
+                      width: 12, height: 12, borderRadius: '50%', flexShrink: 0,
+                      background: themes[currentTheme].accent,
+                      boxShadow: `0 0 8px ${themes[currentTheme].accent}`,
+                    }} />
+                  )}
                 </button>
-              </div>
-            )}
-            {showThemeSwitcher && currentTheme && onThemeChange && (
-              <div style={{
-                padding: '8px 12px',
-                borderTop: `1px solid ${t.border}`, flexShrink: 0,
-                display: 'flex', flexDirection: 'column', gap: 6,
-              }}>
-                <div style={{ fontSize: 11, color: t.textMuted, textTransform: 'uppercase', letterSpacing: '0.07em' }}>Тема</div>
-                <ThemeSwitcher theme={currentTheme} onChange={onThemeChange} t={t} compact stretch minButtonHeight={15} />
               </div>
             )}
             <div style={{ padding: 14, borderTop: `1px solid ${t.border}`, flexShrink: 0 }}>

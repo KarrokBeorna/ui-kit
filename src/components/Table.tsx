@@ -34,6 +34,8 @@ import { useResponsive } from '../context/AppContext';
 import { useAutoRefresh, useStyleTag, watchLayout, isOverlayOpen } from '../hooks';
 import { useAcl, useAclResource, registerResource } from '../acl';
 import { cellKey, columnLetter, type TableSelectionApi } from '../tableSelection';
+import { useDecor } from '../decor';
+import { useTableGlass, glassSolid, flatten } from '../tableGlass';
 
 /* ───────────────────────── Сортировка ───────────────────────── */
 
@@ -692,7 +694,7 @@ interface SelDrag {
  * sticky-колонками, персистом, Excel-выделением и мобильным режимом.
  */
 export default function Table<T extends Record<string, any>>({
-  theme: t, columns, data, rowKey = 'id',
+  theme: baseTheme, columns, data, rowKey = 'id',
   sortState: externalSortState, onSortChange, initialSort = [],
   fixedHeader = false, height = '400px', columnMaxWidth = 300, stickyRight = [],
   onRowClick, selectedRowKey, rowClassName, rowStyle,
@@ -706,6 +708,17 @@ export default function Table<T extends Record<string, any>>({
   selectable = true, selection, onDisplayColumnsChange, onCopySelection,
 }: TableProps<T>) {
   useStyleTag('kbs-table-css', TABLE_CSS);
+  /* Стеклянная палитра: t — полупрозрачные поверхности (тело таблицы),
+     tSingle — одиночные поверхности (мобильные карточки),
+     headerSolid — сплошной эквивалент для шапки и закреплённых колонок.
+     baseTheme остаётся для модалок настроек: они не должны просвечивать. */
+  const { tableTransparency } = useDecor();
+  const t = useTableGlass(baseTheme, tableTransparency, 2);
+  const tSingle = useTableGlass(baseTheme, tableTransparency, 1);
+  const headerSolid = useMemo(
+    () => glassSolid(baseTheme, tableTransparency),
+    [baseTheme, tableTransparency],
+  );
   const { isMobile } = useResponsive();
   const { can } = useAcl();
 
@@ -1068,12 +1081,15 @@ export default function Table<T extends Record<string, any>>({
 
   const getStickyStyle = useCallback((key: string, isHeader = false, rowBg = t.bgSurface): React.CSSProperties => {
     if (!stickyRightSet.has(key)) return {};
+    // Закреплённая колонка не должна показывать уезжающие под неё ячейки:
+    // тело — сплошной эквивалент стекла, шапка лежит на непрозрачном thead.
+    const background = isHeader ? rowBg : flatten(rowBg, flatten(t.bgSurface, t.bg));
     return {
       position: 'sticky', right: 0, zIndex: isHeader ? 5 : 3,
-      background: rowBg,
+      background,
       boxShadow: key === firstStickyKey ? `inset 2px 0 ${t.border}` : 'none',
     };
-  }, [stickyRightSet, firstStickyKey, t.bgSurface, t.border]);
+  }, [stickyRightSet, firstStickyKey, t.bgSurface, t.bg, t.border]);
 
   /* ── Excel-выделение (только Desktop) ── */
   const selectionEnabled = selectable && !willRenderMobile && !!selection;
@@ -1239,7 +1255,7 @@ export default function Table<T extends Record<string, any>>({
   };
   const headerCellStyle: React.CSSProperties = {
     ...cellBaseStyle, fontWeight: 600, cursor: 'default', transition: 'background 0.15s',
-    position: 'sticky', top: selectionEnabled ? LETTER_ROW_H : 0, zIndex: 3, background: t.bgSurface,
+    position: 'sticky', top: selectionEnabled ? LETTER_ROW_H : 0, zIndex: 3, background: headerSolid,
   };
 
   /* Шестерёнка в портале: следует за таблицей при любом сдвиге layout */
@@ -1284,7 +1300,7 @@ export default function Table<T extends Record<string, any>>({
               style={{
                 display: 'inline-flex', alignItems: 'center', gap: 7,
                 minHeight: 40, padding: '8px 12px', borderRadius: 10,
-                border: `1px solid ${t.border}`, background: t.bgSurface,
+                border: `1px solid ${t.border}`, background: tSingle.bgSurface,
                 color: t.text, fontSize: 12.5, fontFamily: 'system-ui', fontWeight: 500,
                 cursor: 'pointer', touchAction: 'manipulation', boxShadow: t.shadow,
                 '--kbs-gear-accent': t.accent,
@@ -1312,7 +1328,7 @@ export default function Table<T extends Record<string, any>>({
             </button>
           </div>
         )}
-        <MobileCardList t={t} data={dataToRender} rowKey={rowKey as keyof T} fields={fields}
+        <MobileCardList t={tSingle} data={dataToRender} rowKey={rowKey as keyof T} fields={fields}
           titleRender={mobileTitleRender} titleMaxLines={mobileTitleMaxLines}
           titleMaxChars={mobileTitleMaxChars}
           labelMaxWidth={mobileLabelMaxWidth} labelMaxLines={mobileLabelMaxLines}
@@ -1320,7 +1336,7 @@ export default function Table<T extends Record<string, any>>({
           rowStyle={rowStyle} rowClassName={rowClassName} loading={loading}
           autoRefreshInterval={autoRefreshInterval} autoRefreshPaused={autoRefreshPaused}
           refetch={refetch} />
-        <Modal theme={t} isOpen={mobileSettingsOpen} onClose={() => setMobileSettingsOpen(false)}
+        <Modal theme={baseTheme} isOpen={mobileSettingsOpen} onClose={() => setMobileSettingsOpen(false)}
           onOk={applyMobileSettings} title="Поля карточки" columns={1} rows={1}
           okText="Применить" cancelText="Отмена" width={520}
           bodyOverflow="hidden"
@@ -1349,7 +1365,7 @@ export default function Table<T extends Record<string, any>>({
           }}>
             <thead style={{
               position: fixedHeader ? 'sticky' : 'static', top: 0, zIndex: 5,
-              background: t.bgSurface, boxShadow: `0 2px 0 ${t.border}`,
+              background: headerSolid, boxShadow: `0 2px 0 ${t.border}`,
             }}>
               {selectionEnabled && (
                 <tr>
@@ -1511,7 +1527,7 @@ export default function Table<T extends Record<string, any>>({
         </button>,
         document.body,
       )}
-      <Modal theme={t} isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} onOk={applySettings}
+      <Modal theme={baseTheme} isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} onOk={applySettings}
         title="Настройка таблицы" columns={1} rows={1} okText="Применить" cancelText="Отмена"
         canSubmit fields={[settingsField]} />
     </>

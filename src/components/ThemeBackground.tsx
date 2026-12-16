@@ -578,9 +578,19 @@ function ripplesScene(w: number, h: number): Scene {
   };
 }
 
-/* ───────────────────────── Кибер-сетка + город (ocean) ───────────────────────── */
+/* ───────────────────────── Кибер-город + кометы (ocean) ─────────────────────────
+   Импульсы больше не «точки с палкой-хвостом»: это кометы. Вдоль трассы
+   строится лента, которая к концу сужается до нуля и растворяется, поверх
+   неё — горячее ядро, вокруг — мягкое гало, а голова непрерывно сыплет
+   искры, гаснущие в воздухе. Повороты лента огибает плавно (trail хранит
+   углы, длина хвоста постоянна и интерполируется). */
 function gridScene(w: number, h: number): Scene {
   const cell = 44;
+  const compact = w < 760;
+  const RUNNERS = compact ? 9 : 16;
+  const SAMPLES = compact ? 14 : 22;
+  const HEAD_W = compact ? 3.0 : 3.8;
+
   const grid = layer(w, h, (c) => {
     for (let x = 0; x <= w; x += cell) {
       c.strokeStyle = (x / cell) % 4 === 0 ? 'rgba(0,200,255,0.13)' : 'rgba(0,200,255,0.06)';
@@ -595,7 +605,7 @@ function gridScene(w: number, h: number): Scene {
     c.fillStyle = g; c.fillRect(0, 0, w, h);
   });
 
-  /* ── Скайлайн: дальний и ближний слои, неон, антенны, рекламы ── */
+  /* ── Скайлайн ── */
   const neon: RGB[] = [hexRgb('#00c8ff'), hexRgb('#ff2d95'), hexRgb('#00d4aa'), hexRgb('#ffb347')];
   const beacons: { x: number; y: number; ph: number }[] = [];
   const flick: { x: number; y: number; w: number; h: number; rgb: RGB; ph: number; sp: number }[] = [];
@@ -603,7 +613,6 @@ function gridScene(w: number, h: number): Scene {
   const ads: { x: number; y: number; w: number; h: number; rgb: RGB; ph: number }[] = [];
 
   const city = layer(w, h, (c) => {
-    // Дальний слой.
     for (let x = -10; x < w;) {
       const bw = rnd(30, 56), bh = rnd(h * 0.08, h * 0.20);
       c.fillStyle = '#071527';
@@ -616,7 +625,6 @@ function gridScene(w: number, h: number): Scene {
           if (Math.random() < 0.18) c.fillRect(wx, wy, 3, 4);
       x += bw + rnd(2, 8);
     }
-    // Ближний слой.
     for (let x = -20; x < w;) {
       const bw = rnd(44, 84), bh = rnd(h * 0.14, h * 0.34);
       const top = h - bh;
@@ -628,7 +636,6 @@ function gridScene(w: number, h: number): Scene {
         c.beginPath(); c.moveTo(x, top + 0.7); c.lineTo(x + bw, top + 0.7); c.stroke();
         c.beginPath(); c.moveTo(x + 0.7, top); c.lineTo(x + 0.7, top + rnd(10, 26)); c.stroke();
       }
-      // Окна.
       const cols = Math.floor((bw - 8) / 8), rows = Math.floor((bh - 10) / 11);
       for (let rI = 0; rI < rows; rI++) {
         for (let cI = 0; cI < cols; cI++) {
@@ -644,55 +651,158 @@ function gridScene(w: number, h: number): Scene {
           }
         }
       }
-      // Антенна с маячком.
       if (Math.random() < 0.35) {
         const ax = x + bw * rnd(0.3, 0.7), ah = rnd(12, 26);
         c.strokeStyle = '#123a5e'; c.lineWidth = 1.6;
         c.beginPath(); c.moveTo(ax, top); c.lineTo(ax, top - ah); c.stroke();
         beacons.push({ x: ax, y: top - ah, ph: rnd(0, TAU) });
       }
-      // Вертикальная неоновая вывеска.
       if (Math.random() < 0.3) {
         const side = Math.random() < 0.5 ? x + 3 : x + bw - 7;
         signs.push({ x: side, y: top + rnd(6, 20), w: 4, h: rnd(18, 40), rgb: pick(neon), ph: rnd(0, TAU) });
       }
-      // Голографическая реклама.
       if (Math.random() < 0.18 && bw > 50) {
         ads.push({ x: x + 5, y: top + rnd(8, 26), w: bw - 10, h: rnd(10, 16), rgb: pick(neon), ph: rnd(0, TAU) });
       }
       x += bw + rnd(4, 10);
     }
-    // Туман у основания.
     const fog = c.createLinearGradient(0, h - h * 0.06, 0, h);
     fog.addColorStop(0, 'rgba(0,200,255,0)');
     fog.addColorStop(1, 'rgba(0,200,255,0.07)');
     c.fillStyle = fog; c.fillRect(0, h - h * 0.06, w, h * 0.06);
   });
 
-  /* ── Импульсы с ПЛАВНЫМ хвостом: trail хранит только углы + голову,
-     длина хвоста постоянна, хвост интерполируется и огибает повороты. ── */
+  /* ── Кометы ── */
   const runColors = [hexRgb('#00c8ff'), hexRgb('#00d4aa'), hexRgb('#ff2d95'), hexRgb('#7df9ff')];
+  const WHITE: RGB = [255, 255, 255];
   interface Pt { x: number; y: number; d: number }
   interface Runner {
     ax: 0 | 1; line: number; pos: number; dir: 1 | -1;
-    speed: number; len: number; rgb: RGB; trail: Pt[]; dist: number; cool: number;
+    speed: number; len: number; rgb: RGB; hot: RGB;
+    trail: Pt[]; dist: number; cool: number; spark: number;
   }
+  interface Spark { x: number; y: number; vx: number; vy: number; age: number; life: number; size: number; rgb: RGB }
+  const sparks: Spark[] = [];
+  const SPARK_MAX = compact ? 150 : 300;
+
   const coords = (r: Runner): [number, number] =>
     r.ax === 0 ? [r.pos, r.line * cell] : [r.line * cell, r.pos];
+
   const respawn = (): Runner => {
     const ax: 0 | 1 = Math.random() < 0.5 ? 0 : 1;
     const lines = Math.floor((ax === 0 ? h : w) / cell);
+    const rgb = pick(runColors);
     const r: Runner = {
       ax, line: rndi(0, lines), pos: rnd(0, ax === 0 ? w : h),
       dir: Math.random() < 0.5 ? 1 : -1,
-      speed: rnd(90, 220), len: rnd(60, 140),
-      rgb: pick(runColors), trail: [], dist: 0, cool: 0,
+      speed: rnd(90, 220), len: rnd(95, 195),
+      rgb, hot: lerpRgb(rgb, WHITE, 0.6),
+      trail: [], dist: 0, cool: 0, spark: rnd(0, 0.06),
     };
     const [x, y] = coords(r);
     r.trail.push({ x, y, d: 0 });
     return r;
   };
-  const runners = Array.from({ length: 16 }, respawn);
+  const runners = Array.from({ length: RUNNERS }, respawn);
+
+  /** Ресемпл трассы от головы к хвосту через равные дуги. */
+  const resample = (pts: Pt[], total: number): { x: number; y: number; s: number }[] => {
+    const out: { x: number; y: number; s: number }[] = [];
+    let i = pts.length - 1;
+    let cx = pts[i].x, cy = pts[i].y;
+    let remain = i > 0 ? Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) : 0;
+    const step = total / SAMPLES;
+    out.push({ x: cx, y: cy, s: 0 });
+    for (let k = 1; k <= SAMPLES; k++) {
+      let need = step;
+      while (need > 1e-6 && i > 0) {
+        if (remain <= 1e-6) {
+          i--; cx = pts[i].x; cy = pts[i].y;
+          remain = i > 0 ? Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) : 0;
+          continue;
+        }
+        if (remain > need) {
+          const b = pts[i - 1];
+          const f = need / remain;
+          cx += (b.x - cx) * f; cy += (b.y - cy) * f;
+          remain -= need; need = 0;
+        } else {
+          need -= remain;
+          i--; cx = pts[i].x; cy = pts[i].y;
+          remain = i > 0 ? Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) : 0;
+        }
+      }
+      if (i === 0 && need > 1e-6) break;
+      out.push({ x: cx, y: cy, s: k / SAMPLES });
+    }
+    return out;
+  };
+
+  const drawComet = (c: Ctx, r: Runner) => {
+    const pts = r.trail;
+    if (pts.length < 2) return;
+    const total = r.dist - pts[0].d;
+    if (total < 3) return;
+    const smp = resample(pts, total);
+    if (smp.length < 2) return;
+
+    // Нормали к трассе (центральная разность).
+    const nx: number[] = [], ny: number[] = [];
+    for (let k = 0; k < smp.length; k++) {
+      const a = smp[Math.max(0, k - 1)], b = smp[Math.min(smp.length - 1, k + 1)];
+      let dx = b.x - a.x, dy = b.y - a.y;
+      const m = Math.hypot(dx, dy) || 1;
+      dx /= m; dy /= m;
+      nx.push(-dy); ny.push(dx);
+    }
+    const halfW = (s: number) => (HEAD_W / 2) * Math.pow(1 - s, 1.35) + 0.05;
+    const alpha = (s: number) => 0.6 * Math.pow(1 - s, 1.75);
+
+    c.globalCompositeOperation = 'lighter';
+    // Мягкое гало вдоль всей трассы.
+    c.strokeStyle = rgba(r.rgb, 0.055);
+    c.lineWidth = HEAD_W * 3.4; c.lineJoin = 'round'; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(pts[0].x, pts[0].y);
+    for (let k = 1; k < pts.length; k++) c.lineTo(pts[k].x, pts[k].y);
+    c.stroke();
+
+    // Сужающаяся лента + горячее ядро.
+    for (let k = 0; k < smp.length - 1; k++) {
+      const p = smp[k], q = smp[k + 1];
+      const sMid = (p.s + q.s) / 2;
+      const a = alpha(sMid);
+      if (a < 0.004) continue;
+      const wp = halfW(p.s), wq = halfW(q.s);
+      c.fillStyle = rgba(r.rgb, a);
+      c.beginPath();
+      c.moveTo(p.x + nx[k] * wp, p.y + ny[k] * wp);
+      c.lineTo(q.x + nx[k + 1] * wq, q.y + ny[k + 1] * wq);
+      c.lineTo(q.x - nx[k + 1] * wq, q.y - ny[k + 1] * wq);
+      c.lineTo(p.x - nx[k] * wp, p.y - ny[k] * wp);
+      c.closePath(); c.fill();
+
+      const cp = wp * 0.42, cq = wq * 0.42;
+      c.fillStyle = rgba(r.hot, a * 0.85);
+      c.beginPath();
+      c.moveTo(p.x + nx[k] * cp, p.y + ny[k] * cp);
+      c.lineTo(q.x + nx[k + 1] * cq, q.y + ny[k + 1] * cq);
+      c.lineTo(q.x - nx[k + 1] * cq, q.y - ny[k + 1] * cq);
+      c.lineTo(p.x - nx[k] * cp, p.y - ny[k] * cp);
+      c.closePath(); c.fill();
+    }
+
+    // Голова: bloom + раскалённое ядро.
+    const head = smp[0];
+    const g = c.createRadialGradient(head.x, head.y, 0, head.x, head.y, 10);
+    g.addColorStop(0, rgba(r.hot, 0.85));
+    g.addColorStop(0.3, rgba(r.rgb, 0.4));
+    g.addColorStop(1, rgba(r.rgb, 0));
+    c.fillStyle = g;
+    c.beginPath(); c.arc(head.x, head.y, 10, 0, TAU); c.fill();
+    c.fillStyle = rgba(r.hot, 0.95);
+    c.beginPath(); c.arc(head.x, head.y, 1.7, 0, TAU); c.fill();
+    c.globalCompositeOperation = 'source-over';
+  };
 
   let vehicle: { x: number; y: number; v: number } | null = null;
   let nextVehicle = rnd(2, 5);
@@ -701,7 +811,6 @@ function gridScene(w: number, h: number): Scene {
     frame(c, cw, ch, dt, t) {
       c.drawImage(grid, 0, 0, cw, ch);
 
-      // Импульсы — за зданиями (улицы позади скайлайна).
       for (let i = 0; i < runners.length; i++) {
         const r = runners[i];
         const prev = r.pos;
@@ -712,8 +821,6 @@ function gridScene(w: number, h: number): Scene {
         const prevCell = Math.floor(prev / cell);
         const newCell = Math.floor(r.pos / cell);
         if (r.cool <= 0 && newCell !== prevCell && Math.random() < 0.22) {
-          // Поворот на перекрёстке: угол фиксируется в trail,
-          // хвост будет огибать его постепенно.
           const boundary = (r.dir > 0 ? newCell : newCell + 1) * cell;
           r.pos = boundary;
           const [cx0, cy0] = coords(r);
@@ -730,12 +837,10 @@ function gridScene(w: number, h: number): Scene {
           runners[i] = respawn();
           continue;
         }
-        // Голова trail: коллинеарный сегмент продлеваем, иначе новый угол.
         const last = r.trail[r.trail.length - 1];
         const collinear = r.ax === 0 ? last.y === y : last.x === x;
         if (collinear) { last.x = x; last.y = y; last.d = r.dist; }
         else r.trail.push({ x, y, d: r.dist });
-        // Подрезка хвоста до постоянной длины с интерполяцией.
         while (r.trail.length > 1 && r.dist - r.trail[1].d >= r.len) r.trail.shift();
         if (r.trail.length > 1) {
           const p0 = r.trail[0], p1 = r.trail[1];
@@ -747,27 +852,46 @@ function gridScene(w: number, h: number): Scene {
             p0.d = target;
           }
         }
-        // Отрисовка сегментов с затуханием к хвосту.
-        c.lineWidth = 2; c.lineCap = 'round';
-        for (let k = 0; k < r.trail.length - 1; k++) {
-          const a = r.trail[k], b = r.trail[k + 1];
-          const midD = (a.d + b.d) / 2;
-          const alpha = clampN(1 - (r.dist - midD) / r.len, 0, 1) * 0.85;
-          if (alpha <= 0.02) continue;
-          c.strokeStyle = rgba(r.rgb, alpha);
-          c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke();
+
+        // Искры из головы кометы.
+        r.spark -= dt;
+        if (r.spark <= 0) {
+          r.spark = rnd(0.02, 0.07);
+          const dx = r.ax === 0 ? r.dir : 0;
+          const dy = r.ax === 1 ? r.dir : 0;
+          const side = Math.random() < 0.5 ? 1 : -1;
+          const spread = rnd(8, 30);
+          sparks.push({
+            x, y,
+            vx: -dx * rnd(12, 46) + (-dy) * side * spread,
+            vy: -dy * rnd(12, 46) + dx * side * spread,
+            age: 0, life: rnd(0.35, 0.95), size: rnd(0.5, 1.6), rgb: r.rgb,
+          });
+          if (sparks.length > SPARK_MAX) sparks.shift();
         }
-        c.shadowColor = rgba(r.rgb, 1); c.shadowBlur = 10;
-        c.fillStyle = rgba(r.rgb, 1);
-        c.beginPath(); c.arc(x, y, 2.4, 0, TAU); c.fill();
-        c.shadowBlur = 0;
+
+        drawComet(c, r);
       }
 
-      // Город поверх импульсов.
+      // Затухающие искры.
+      c.globalCompositeOperation = 'lighter';
+      const damp = Math.exp(-3.2 * dt);
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const s = sparks[i];
+        s.age += dt;
+        if (s.age >= s.life) { sparks.splice(i, 1); continue; }
+        s.x += s.vx * dt; s.y += s.vy * dt;
+        s.vx *= damp; s.vy *= damp;
+        const k = 1 - s.age / s.life;
+        c.fillStyle = rgba(s.rgb, 0.55 * k * k);
+        c.beginPath(); c.arc(s.x, s.y, s.size * (0.35 + 0.65 * k), 0, TAU); c.fill();
+      }
+      c.globalCompositeOperation = 'source-over';
+
+      // Город поверх комет.
       c.drawImage(city, 0, 0, cw, ch);
       for (const f of flick) {
-        const on = Math.sin(t * f.sp + f.ph) > -0.35;
-        if (!on) continue;
+        if (Math.sin(t * f.sp + f.ph) <= -0.35) continue;
         c.fillStyle = rgba(f.rgb, 0.35 + 0.45 * Math.abs(Math.sin(t * f.sp * 0.7 + f.ph)));
         c.fillRect(f.x, f.y, f.w, f.h);
       }
@@ -792,7 +916,6 @@ function gridScene(w: number, h: number): Scene {
         c.beginPath(); c.arc(b.x, b.y, 2, 0, TAU); c.fill();
         c.shadowBlur = 0;
       }
-      // Летающий транспорт над крышами.
       nextVehicle -= dt;
       if (!vehicle && nextVehicle <= 0) {
         const dir = Math.random() < 0.5 ? 1 : -1;

@@ -1,12 +1,19 @@
-// ThemePickerModal.tsx — модальное окно выбора темы с превью палитр
-// и переключателями оформления: новогодняя шапка (гирлянда + шапка Деда
-// Мороза) и анимированный фон. Переключатели действуют мгновенно.
+// ThemePickerModal.tsx — единая точка настройки оформления.
+//
+// ИЗМЕНЕНИЯ:
+//  • Добавлен регулятор «Прозрачность таблиц» (0…60 %) с живым предпросмотром:
+//    миниатюра показывает настоящие слои таблицы (подложка + строки + шапка)
+//    поверх имитации сцены темы — эффект видно ещё до закрытия окна.
+//  • Переключатель темы из шапки переехал сюда: модалка остаётся единственным
+//    местом выбора темы и оформления.
 import { useMemo } from 'react';
 import Modal, { type ModalField } from './Modal';
 import Checkbox from './Checkbox';
+import RangeSlider from './RangeSlider';
 import { themes, type Theme, type ThemeName } from '../themes/theme';
 import { useResponsive } from '../context/AppContext';
-import { useDecor } from '../decor';
+import { useDecor, TABLE_TRANSPARENCY_MAX } from '../decor';
+import { useTableGlass, glassSolid } from '../tableGlass';
 import { BACKGROUND_SCENE_LABELS } from './ThemeBackground';
 
 export interface ThemePickerModalProps {
@@ -53,11 +60,58 @@ function ThemeCard({ th, active, onSelect, t }: {
   );
 }
 
-/** Выбор темы + переключатели украшений. */
+/** Живая миниатюра: те же слои, что и в настоящей таблице. */
+function GlassPreview({ t, pct }: { t: Theme; pct: number }) {
+  const glass = useTableGlass(t, pct, 2);
+  const solid = glassSolid(t, pct);
+  return (
+    <div style={{
+      position: 'relative', height: 104, borderRadius: 10, overflow: 'hidden',
+      border: `1px solid ${t.border}`, background: t.bg,
+    }}>
+      <div aria-hidden style={{
+        position: 'absolute', inset: 0,
+        background:
+          `radial-gradient(circle at 18% 82%, ${t.accent}66 0%, transparent 58%),` +
+          `radial-gradient(circle at 82% 22%, ${t.pending}55 0%, transparent 52%),` +
+          `radial-gradient(circle at 55% 60%, ${t.success}44 0%, transparent 45%)`,
+      }} />
+      <div style={{
+        position: 'absolute', inset: 10, borderRadius: 8, overflow: 'hidden',
+        border: `1px solid ${t.border}`, background: glass.bgSurface,
+      }}>
+        <div style={{
+          height: 20, background: solid, borderBottom: `1px solid ${t.border}`,
+          display: 'flex', alignItems: 'center', gap: 6, padding: '0 8px',
+        }}>
+          {[26, 40, 30].map((w, i) => (
+            <span key={i} style={{ width: w, height: 5, borderRadius: 3, background: t.textMuted, opacity: .8 }} />
+          ))}
+        </div>
+        {[0, 1, 2].map((i) => (
+          <div key={i} style={{
+            height: 20, display: 'flex', alignItems: 'center', gap: 6, padding: '0 8px',
+            background: i % 2 ? glass.stripeBg : glass.bgSurface,
+            borderBottom: `1px solid ${t.borderSubtle}`,
+          }}>
+            {[22, 46, 34].map((w, k) => (
+              <span key={k} style={{ width: w, height: 5, borderRadius: 3, background: t.text, opacity: .55 }} />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Выбор темы + переключатели украшений + прозрачность таблиц. */
 export default function ThemePickerModal({ isOpen, onClose, theme, onThemeChange }: ThemePickerModalProps) {
   const t = themes[theme];
   const { isMobile } = useResponsive();
-  const { festiveHeader, themeBackground, setFestiveHeader, setThemeBackground } = useDecor();
+  const {
+    festiveHeader, themeBackground, tableTransparency,
+    setFestiveHeader, setThemeBackground, setTableTransparency,
+  } = useDecor();
 
   const fields = useMemo<ModalField[]>(() => [{
     row: 0, col: 0,
@@ -72,6 +126,7 @@ export default function ThemePickerModal({ isOpen, onClose, theme, onThemeChange
               onSelect={() => onThemeChange(name)} t={t} />
           ))}
         </div>
+
         <div style={{ borderTop: `1px solid ${t.borderSubtle}`, paddingTop: 8 }}>
           <Checkbox theme={t} checked={festiveHeader} onChange={setFestiveHeader}
             label="Новогоднее оформление шапки"
@@ -80,17 +135,36 @@ export default function ThemePickerModal({ isOpen, onClose, theme, onThemeChange
             label="Анимированный фон страниц"
             description={`Сцена текущей темы: ${BACKGROUND_SCENE_LABELS[theme]}`} />
         </div>
+
+        <div style={{ borderTop: `1px solid ${t.borderSubtle}`, paddingTop: 14 }}>
+          <RangeSlider
+            label="Прозрачность таблиц" theme={t}
+            min={0} max={TABLE_TRANSPARENCY_MAX} step={5}
+            value={tableTransparency} onChange={setTableTransparency}
+            formatValue={(v) => `${v ?? 0}%`}
+          />
+          <div style={{ marginTop: 12 }}>
+            <GlassPreview t={t} pct={tableTransparency} />
+            <div style={{ fontSize: 12, color: t.textMuted, marginTop: 8, lineHeight: 1.5 }}>
+              {tableTransparency === 0
+                ? 'Таблица непрозрачна — фон темы виден только вокруг неё.'
+                : `Фон темы просвечивает сквозь строки на ${tableTransparency}%. Шапка и закреплённые колонки остаются плотными, чтобы текст не двоился при прокрутке.`}
+            </div>
+          </div>
+        </div>
+
         <div style={{ fontSize: 12, color: t.textMuted, lineHeight: 1.5 }}>
           При системной настройке «уменьшить движение» фон показывается статичным
           кадром, а гирлянда горит без мигания. Настройки сохраняются в браузере.
         </div>
       </div>
     ),
-  }], [t, theme, isMobile, festiveHeader, themeBackground, setFestiveHeader, setThemeBackground, onThemeChange]);
+  }], [t, theme, isMobile, festiveHeader, themeBackground, tableTransparency,
+    setFestiveHeader, setThemeBackground, setTableTransparency, onThemeChange]);
 
   return (
     <Modal theme={t} isOpen={isOpen} onClose={onClose} onOk={onClose}
       title="Оформление и тема" okText="Готово" showCancel={false}
-      width={560} columns={1} rows={1} fields={fields} />
+      width={580} columns={1} rows={1} fields={fields} />
   );
 }
